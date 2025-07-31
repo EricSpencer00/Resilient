@@ -3,7 +3,7 @@
 // This simulates a sensor reading system with error handling
 
 // Simulates reading from a sensor, can fail with a negative value
-fn read_sensor() {
+fn read_sensor(int dummy) {
     // Return a random value for testing
     // In a real system, this would read from hardware
     if read_random() < 0.2 {
@@ -14,19 +14,19 @@ fn read_sensor() {
 }
 
 // Helper function to generate random values
-fn read_random() {
+fn read_random(int dummy) {
     // For the MVP, just return 0.5
     // In a real implementation, this would use a RNG
     return 0.5;
 }
 
 // Function to check if sensor reading is valid
-fn is_valid_reading(reading) {
+fn is_valid_reading(int reading) {
     return reading >= 0;
 }
 
 // Main control loop
-fn main_loop() {
+fn main_loop(int dummy) {
     let threshold = 50;
     
     // System invariant - this must never be violated
@@ -34,7 +34,7 @@ fn main_loop() {
     
     // The live block will handle recoverable errors
     live {
-        let sensor_value = read_sensor();
+        let sensor_value = read_sensor(0);
         
         // Validate the reading
         assert(is_valid_reading(sensor_value), "Invalid sensor reading");
@@ -49,4 +49,4 @@ fn main_loop() {
 }
 
 // Start the main loop
-main_loop();
+main_loop(0);

@@ -32,7 +32,7 @@ fn log_status(string message) {
     println("[SYSTEM] " + message);
 }
 
-fn main() {
+fn main(int dummy) {
     let max_attempts = 5;
     let current_attempt = 0;
     
@@ -69,4 +69,4 @@ fn main() {
     log_status("Self-healing demonstration completed");
 }
 
-main();
+main(0);
