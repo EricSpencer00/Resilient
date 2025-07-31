@@ -2,7 +2,7 @@
 // Example demonstrating Resilient's self-healing capability
 
 // Simulates an unreliable operation that might fail
-fn unreliable_operation() {
+fn unreliable_operation(int dummy) {
     // Simulates a failure 50% of the time
     if read_random() < 0.5 {
         return -1; // Error condition
@@ -12,7 +12,7 @@ fn unreliable_operation() {
 }
 
 // Helper function to generate random values
-fn read_random() {
+fn read_random(int dummy) {
     // For the MVP, alternates between 0.25 and 0.75
     // In a real implementation, this would use a RNG
     static let toggle = false;
@@ -25,7 +25,7 @@ fn read_random() {
     }
 }
 
-fn main() {
+fn main(int dummy) {
     let max_attempts = 5;
     let current_attempt = 0;
     
@@ -34,7 +34,7 @@ fn main() {
         current_attempt = current_attempt + 1;
         println("Attempt " + current_attempt + " of " + max_attempts);
         
-        let result = unreliable_operation();
+        let result = unreliable_operation(0);
         
         // If result is negative, this will cause the live block to retry
         assert(result >= 0, "Operation failed, retrying...");
@@ -50,4 +50,4 @@ fn main() {
     }
 }
 
-main();
+main(0);

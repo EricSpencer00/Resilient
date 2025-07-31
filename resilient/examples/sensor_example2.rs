@@ -76,8 +76,8 @@ fn main_loop(int dummy) {
 }
 
 // Start the main loop
-fn main() {
+fn main(int dummy) {
     main_loop(0);
 }
 
-main();
+main(0);
