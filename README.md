@@ -34,9 +34,84 @@
 
 ---
 
-> **Resilient is open source under the MIT license — contributions from humans *and* AI agents are first-class.**
+## What problem does Resilient solve?
 
-Resilient is a statically-typed compiled language for **safety-critical embedded systems** — Z3-verified function contracts (`requires` / `ensures`) discharged at compile time, a `#![no_std]` runtime that cross-compiles to Cortex-M and RISC-V bare metal, and self-healing `live { }` blocks that recover from transient hardware faults. Compare it to [Rust embedded](https://ericspencer.us/Resilient/compare/rust-vs-resilient), [Ada / SPARK](https://ericspencer.us/Resilient/compare/ada-spark-vs-resilient), and [MISRA C](https://ericspencer.us/Resilient/compare/misra-c-vs-resilient), or read the [DO-178C](https://ericspencer.us/Resilient/standards/do-178c), [ISO 26262](https://ericspencer.us/Resilient/standards/iso-26262), and [IEC 62304](https://ericspencer.us/Resilient/standards/iec-62304) standards mappings.
+Firmware for pacemakers, infusion pumps, brake controllers and flight
+computers is still mostly written in C. One unchecked divide or
+out-of-range value can stop the device, a transient sensor or memory
+glitch can crash it, and showing that the code is correct takes a stack
+of separate tools and a lot of manual review.
+
+Resilient builds those safeguards into the language. You state what each
+function requires and guarantees, the compiler proves what it can before
+the code ever runs, the runtime recovers from faults instead of halting,
+and the same code cross-compiles to bare-metal microcontrollers.
+
+### Highlights
+
+- **Contracts checked at compile time.** Write `requires` / `ensures` on
+  any function. `rz --typecheck` rejects a call that would break a
+  contract before the program runs, and Z3 (statically linked into the
+  release binaries) proves the harder cases. Anything it cannot prove
+  stays as a runtime check.
+- **Self-healing `live { }` blocks.** When code inside a live block
+  faults, the runtime restores the last known-good state and retries,
+  with optional backoff and time limits, instead of crashing.
+- **Built for bare metal.** The `#![no_std]` runtime uses no heap by
+  default and is cross-compiled in CI for Cortex-M4F, Cortex-M0 and
+  32-bit RISC-V, with a 64 KiB code-size budget on the Cortex-M demo.
+- **Proofs you can check without trusting the compiler.** Each
+  discharged obligation can be exported as an SMT-LIB2 certificate,
+  optionally Ed25519-signed, that anyone can re-verify with stock Z3.
+- **Three backends, one language.** A tree-walking interpreter, a
+  bytecode VM, and a Cranelift JIT that runs `fib(25)` within about
+  1.4× of native Rust ([benchmarks](benchmarks/RESULTS.md)).
+- **Tooling you can use today.** The `rz` CLI, a REPL, a formatter, an
+  LSP server with a VS Code extension, a browser playground, 600+
+  example programs, and full demo projects (pacemaker, infusion pump,
+  ABS brake controller) in
+  [Resilient-examples](https://github.com/EricSpencer00/Resilient-examples).
+
+### At a glance
+
+```rust
+// A sensor that fails twice before it gives a good reading.
+fn read_sensor() -> int {
+    if live_retries() < 2 {
+        assert(false, "transient sensor fault");
+    }
+    return 512;
+}
+
+// The compiler rejects any call it can prove passes a zero divisor.
+fn scale(int raw, int divisor) -> int
+    requires divisor != 0
+{
+    return raw / divisor;
+}
+
+fn main() {
+    // On a fault, roll back and retry instead of crashing.
+    live {
+        let raw = read_sensor();
+        println("reading = " + scale(raw, 4));
+    }
+    return 0;
+}
+main();
+```
+
+`rz --typecheck sensor.rz` recovers from both faults and prints
+`reading = 128`. Change `scale(raw, 4)` to `scale(raw, 0)` and the
+program never runs:
+
+```
+Type error: sensor.rz:20:37: Contract violation: call to fn scale would fail `requires` clause at compile time
+```
+
+Compare it to [Rust embedded](https://ericspencer.us/Resilient/compare/rust-vs-resilient), [Ada / SPARK](https://ericspencer.us/Resilient/compare/ada-spark-vs-resilient), and [MISRA C](https://ericspencer.us/Resilient/compare/misra-c-vs-resilient), or read the [DO-178C](https://ericspencer.us/Resilient/standards/do-178c), [ISO 26262](https://ericspencer.us/Resilient/standards/iso-26262), and [IEC 62304](https://ericspencer.us/Resilient/standards/iec-62304) standards mappings.
+
+> **Resilient is open source under the MIT license, and contributions from humans *and* AI agents are first-class.**
 
 ## Try it in 60 seconds
 
