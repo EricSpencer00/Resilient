@@ -217,34 +217,6 @@ On an allocation-free embedded host, use
 No allocator or partially initialized storage is required. The foreign function is
 still responsible for honoring the pointer's `len()` element bound.
 
-## A real-world binding: libdemo
-
-`resilient/examples/ffi_libdemo.rz` is the worked binding for the optional
-libdemo embedded ABI. It keeps the foreign handle opaque, uses `CStr` for the
-artifact path and version string, passes sparse indices and values as copied
-input arrays, and passes dense output through `Buffer<Float>`.
-
-The example intentionally binds `demo_apply_delta` and `demo_recompute_full`
-together. The first is the optimized sparse update; the second recomputes the
-same held input state from scratch. `outputs_agree` compares their dense
-buffers and places an `ensures result == true` postcondition on that comparison,
-so a divergence becomes a runtime contract violation rather than a silent
-benchmark result. This is differential evidence, not a proof that either
-implementation is correct.
-
-Two lifetime details are load-bearing:
-
-- `demo_close` owns the opaque context lifetime; do not call any other binding
-  with the handle after closing it.
-- `demo_state` returns a borrowed pointer invalidated by later mutating calls,
-  so the example deliberately uses the caller-owned output forms instead of
-  exposing that pointer to Resilient code.
-
-The optional example is marked `.interactive`, does not vendor a library or
-operator artifact, and is skipped by the golden suite when the dependency is
-absent. The exact ABI source is the vendor's public `libdemo.h` and
-`libdemo-abi/abi.json`; keep declarations synchronized with those files.
-
 ## Summary
 
 | Construct | Enforced by | Strength |
