@@ -41,6 +41,8 @@ struct FnParts<'a> {
     type_params: &'a [String],
     type_param_bounds: &'a [Vec<String>],
     parameters: &'a [(String, String)],
+    /// Parallel to `parameters`; `Some` where the parameter has a default.
+    defaults: &'a [Option<Box<Node>>],
     return_type: Option<&'a str>,
     requires: &'a [Node],
     ensures: &'a [Node],
@@ -282,6 +284,7 @@ impl Formatter {
                 return_type,
                 type_params,
                 type_param_bounds,
+                defaults,
                 is_pub,
                 ..
             } => {
@@ -293,6 +296,7 @@ impl Formatter {
                     type_params,
                     type_param_bounds,
                     parameters,
+                    defaults,
                     return_type: return_type.as_deref(),
                     requires,
                     ensures,
@@ -1032,6 +1036,7 @@ impl Formatter {
             type_params,
             type_param_bounds,
             parameters,
+            defaults,
             return_type,
             requires,
             ensures,
@@ -1048,6 +1053,10 @@ impl Formatter {
                 self.write(", ");
             }
             self.write_args(format_args!("{} {}", ty, pname));
+            if let Some(Some(default)) = defaults.get(i) {
+                self.write(" = ");
+                self.fmt_expr(default);
+            }
         }
         self.write(")");
         if let Some(rt) = return_type {
@@ -1153,6 +1162,7 @@ impl Formatter {
             return_type,
             type_params,
             type_param_bounds,
+            defaults,
             ..
         } = node
         {
@@ -1165,6 +1175,7 @@ impl Formatter {
                 type_params,
                 type_param_bounds,
                 parameters,
+                defaults,
                 return_type: return_type.as_deref(),
                 requires,
                 ensures,
@@ -1492,6 +1503,7 @@ impl Formatter {
                     type_params: &[],
                     type_param_bounds: &[],
                     parameters,
+                    defaults: &[],
                     return_type: return_type.as_deref(),
                     requires,
                     ensures,
@@ -2722,5 +2734,16 @@ struct Point {
         assert!(out.contains("pub struct Pair(int, int);"), "{out}");
         assert!(out.contains("\nfn hidden("), "{out}");
         assert!(out.contains("\nstruct Local {"), "{out}");
+    }
+    #[test]
+    fn fmt_keeps_default_parameter_values() {
+        let out = fmt_stable(
+            "fn scale(int x, int factor = 2, string unit = \"mm\") -> int { return x * factor; }\n\
+             println(scale(3));",
+        );
+        assert!(
+            out.contains("fn scale(int x, int factor = 2, string unit = \"mm\") -> int {"),
+            "{out}"
+        );
     }
 }
