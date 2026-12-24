@@ -419,24 +419,56 @@ impl Formatter {
                 self.write("}");
                 self.newline();
             }
-            Node::TraitDecl { name, methods, .. } => {
-                self.write_args(format_args!("trait {} {{", name));
+            Node::TraitDecl {
+                name,
+                methods,
+                associated_types,
+                supers,
+                ..
+            } => {
+                self.write_args(format_args!("trait {}", name));
+                for (i, parent) in supers.iter().enumerate() {
+                    self.write(if i == 0 { " extends " } else { " + " });
+                    self.write(parent);
+                }
+                self.write(" {");
                 self.newline();
                 self.indent();
+                for assoc in associated_types {
+                    self.write_args(format_args!("type {};", assoc.name));
+                    self.newline();
+                }
                 for sig in methods {
-                    let self_token = if sig.takes_self { "self" } else { "" };
-                    let extras = sig
-                        .param_arity
-                        .saturating_sub(if sig.takes_self { 1 } else { 0 });
-                    self.write_args(format_args!("fn {}({}", sig.name, self_token));
-                    for i in 0..extras {
-                        if i > 0 || sig.takes_self {
+                    self.write_args(format_args!("fn {}(", sig.name));
+                    for (i, param) in sig.params.iter().enumerate() {
+                        if i > 0 {
                             self.write(", ");
                         }
-                        self.write_args(format_args!("_{i}"));
+                        // Untyped parameters (and `self`) are recorded with
+                        // the placeholder type `any`; print them bare.
+                        match sig.param_types.get(i).map(String::as_str) {
+                            Some("any") | None => {}
+                            Some(ty) => self.write_args(format_args!("{} ", ty)),
+                        }
+                        self.write(param);
                     }
-                    self.write(");");
-                    self.newline();
+                    self.write(")");
+                    if let Some(rt) = &sig.return_type {
+                        self.write_args(format_args!(" -> {}", rt));
+                    }
+                    match &sig.default_body {
+                        Some(body) => {
+                            self.write(" ");
+                            self.fmt_block_like(body);
+                            if !self.out.ends_with('\n') {
+                                self.newline();
+                            }
+                        }
+                        None => {
+                            self.write(";");
+                            self.newline();
+                        }
+                    }
                 }
                 self.dedent();
                 self.write("}");
@@ -2872,5 +2904,33 @@ struct Point {
             out.contains("pub enum Either<L, R> {\n    Left(L),\n    Right(R)\n}"),
             "{out}"
         );
+    }
+    #[test]
+    fn fmt_keeps_trait_signatures_defaults_and_supertraits() {
+        let out = fmt_stable(
+            "trait Named { fn name(self) -> string; }\n\
+             trait Greeter extends Named + Display {\n\
+                 type Output;\n\
+                 fn greet(self, string prefix, int times) -> string;\n\
+                 fn loud(self) -> string { return self.name() + \"!\"; }\n\
+                 fn reset(self);\n\
+             }",
+        );
+        assert!(
+            out.contains("trait Greeter extends Named + Display {"),
+            "{out}"
+        );
+        assert!(out.contains("    type Output;\n"), "{out}");
+        assert!(
+            out.contains("    fn greet(self, string prefix, int times) -> string;\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "    fn loud(self) -> string {\n        return self.name() + \"!\";\n    }\n"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("    fn reset(self);\n"), "{out}");
     }
 }
