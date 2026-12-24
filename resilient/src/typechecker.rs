@@ -4228,6 +4228,22 @@ impl TypeChecker {
                         return_type: Box::new(Type::String),
                     },
                 );
+                // RES-2734 registered these short names as runtime builtins
+                // ("convenient global function aliases" of the `array_*`
+                // forms, also used for `arr.sort()` dot-calls) but never
+                // told the checker, so `join(xs, ",")` ran correctly while
+                // strict type checking rejected it as an undefined variable.
+                for alias in ["sort", "sort_desc", "reverse", "flatten", "dedup"] {
+                    env.set(alias.to_string(), fn_array_to_array());
+                }
+                env.set(
+                    "join".to_string(),
+                    Type::Function {
+                        params: vec![Type::Any, Type::String],
+                        return_type: Box::new(Type::String),
+                    },
+                );
+                env.set("has".to_string(), fn_any_any_to_bool());
                 // RES-425: scalar-to-string conversion.
                 env.set(
                     "to_string".to_string(),
@@ -8567,6 +8583,28 @@ impl TypeChecker {
                     let param_type = self.parse_type_name(param_type_name)?;
                     param_types.push(param_type.clone());
                     function_env.set(param_name.clone(), param_type);
+                }
+
+                // Top-level and module functions are hoisted before any body
+                // is checked. A function declared inside another function is
+                // not, so its own name was unbound while its body was being
+                // checked and every self-recursive call was reported as an
+                // undefined variable. Bind the declared signature for the
+                // body's benefit; the final type is recorded below as usual.
+                if function_env.get(name).is_none() {
+                    let provisional_return = match declared_rt.as_deref() {
+                        Some(rt_name) if rt_name != "!" => {
+                            self.parse_type_name(rt_name).unwrap_or(Type::Any)
+                        }
+                        _ => Type::Any,
+                    };
+                    function_env.set(
+                        name.clone(),
+                        Type::Function {
+                            params: param_types.clone(),
+                            return_type: Box::new(provisional_return),
+                        },
+                    );
                 }
 
                 // Temporarily swap environments

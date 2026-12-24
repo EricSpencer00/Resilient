@@ -405,6 +405,7 @@ mod ranges;
 //   * one lexer arm to emit it
 //   * one match arm in `parse_statement` to dispatch
 //   * CLI arg handling for `--feature` / `--target`.
+mod attr_source;
 mod cfg_attr;
 
 // RES-325: named function arguments — `foo(x: 1, y: 2)`. The parser
@@ -1298,6 +1299,10 @@ struct Lexer {
     /// the legacy path is used.
     #[cfg(feature = "logos-lexer")]
     logos_tokens: Option<std::vec::IntoIter<(Token, span::Span)>>,
+    /// Lexical errors as `(line, column, message)`, positioned at the start
+    /// of the offending token. The scanner always yields a recovery token,
+    /// so the parser drains these to keep malformed source from executing.
+    lex_errors: Vec<(usize, usize, String)>,
 }
 
 impl Lexer {
@@ -1330,6 +1335,7 @@ impl Lexer {
                 last_token_column: 1,
                 last_token_offset: 0,
                 logos_tokens: Some(tokens.into_iter()),
+                lex_errors: Vec::new(),
             }
         }
         #[cfg(not(feature = "logos-lexer"))]
@@ -1353,6 +1359,7 @@ impl Lexer {
             last_token_offset: 0,
             #[cfg(feature = "logos-lexer")]
             logos_tokens: None,
+            lex_errors: Vec::new(),
         };
         lexer.read_char();
         // RES-113: silently consume a leading shebang line
@@ -1544,16 +1551,17 @@ impl Lexer {
                     } else if self.peek_char() == '*' {
                         // Block comment: skip to matching '*/'. Nested comments
                         // are supported — `/* /* */ */` requires two closings.
-                        // On EOF inside an open block, return `Eof` so the
-                        // parser produces a clean unexpected-EOF diagnostic
-                        // rather than an "unrecognized character `*`" red
-                        // herring.
+                        // On EOF inside an open block, record a lexical
+                        // error at the comment's opening `/*` and return
+                        // `Eof`; without the error a stray `/*` at statement
+                        // level silently commented out the rest of the file.
                         self.read_char(); // consume first '/'
                         self.read_char(); // advance past '*'
                         let mut depth: usize = 1;
                         while depth > 0 {
                             if self.ch == '\0' {
                                 self.origin_lexical_end(&mut status, "unterminated-block-comment");
+                                self.record_unterminated("block comment", "*/");
                                 return Token::Eof;
                             }
                             if self.ch == '*' && self.peek_char() == '/' {
@@ -1990,7 +1998,7 @@ impl Lexer {
 
     /// Consume a `0xHH..` or `0bBB..` integer literal. `prefix` is the
     /// two-character start marker already verified by the caller.
-    fn read_radix_number(&mut self, radix: u32, _prefix: &str) -> Token {
+    fn read_radix_number(&mut self, radix: u32, prefix: &str) -> Token {
         // Skip the two-char prefix.
         self.read_char();
         self.read_char();
@@ -2002,12 +2010,49 @@ impl Lexer {
         let raw: String = self.input[position..self.position].iter().collect();
         let cleaned = raw.replace('_', "");
         if cleaned.is_empty() {
-            // Malformed literal like bare `0x` — best-effort: emit 0.
-            // Parser already surfaces these via its own diagnostics if
-            // they appear in unexpected positions.
+            // Bare `0x` / `0b` / `0o`. The recovery token is 0, which is a
+            // perfectly valid expression, so without an explicit error
+            // `let mask = 0x;` compiled and ran with `mask == 0`.
+            self.lex_errors.push((
+                self.last_token_line,
+                self.last_token_column,
+                format!("integer literal `{prefix}` has no digits"),
+            ));
+            return Token::IntLiteral(0);
+        }
+        // A decimal digit the radix does not allow ended the digit run
+        // (`0b102`, `0o78`). Left alone it would lex as a second,
+        // adjacent literal and silently change the value.
+        if self.ch.is_ascii_digit() {
+            let bad_digit = self.ch;
+            while self.ch.is_ascii_alphanumeric() || self.ch == '_' {
+                self.read_char();
+            }
+            let literal: String = self.input[position..self.position].iter().collect();
+            self.lex_errors.push((
+                self.last_token_line,
+                self.last_token_column,
+                format!(
+                    "invalid digit `{bad_digit}` in base-{radix} integer literal `{prefix}{literal}`"
+                ),
+            ));
             return Token::IntLiteral(0);
         }
         Token::IntLiteral(i64::from_str_radix(&cleaned, radix).unwrap_or(0))
+    }
+
+    /// Record that the token starting at `last_token_*` ran into the end of
+    /// input before its closing delimiter.
+    fn record_unterminated(&mut self, what: &str, closer: &str) {
+        // `\0` doubles as the scanner's end-of-input sentinel, so a literal
+        // NUL in the source stops the token early too.
+        let message = if self.ch == '\0' && self.position < self.input.len() {
+            format!("embedded NUL character in {what}")
+        } else {
+            format!("unterminated {what} — missing closing `{closer}`")
+        };
+        self.lex_errors
+            .push((self.last_token_line, self.last_token_column, message));
     }
 
     fn origin_lexical_end(
@@ -2062,6 +2107,7 @@ impl Lexer {
 
         if self.ch == '\0' {
             self.origin_lexical_end(&mut status, "unterminated-string");
+            self.record_unterminated("string literal", "\"");
         }
         result
     }
@@ -2081,6 +2127,7 @@ impl Lexer {
         loop {
             if self.ch == '\0' {
                 self.origin_lexical_end(&mut status, "unterminated-string");
+                self.record_unterminated("string literal", "\"\"\"");
                 break;
             }
             if self.ch == '"' && self.peek_char() == '"' && self.peek_char2() == '"' {
@@ -2127,6 +2174,7 @@ impl Lexer {
         }
         if self.ch == '\0' {
             self.origin_lexical_end(&mut status, "unterminated-string");
+            self.record_unterminated("string literal", "\"");
         }
         result
     }
@@ -2145,6 +2193,7 @@ impl Lexer {
         loop {
             if self.ch == '\0' {
                 self.origin_lexical_end(&mut status, "unterminated-string");
+                self.record_unterminated("string literal", "\"\"\"");
                 break;
             }
             if self.ch == '"' && self.peek_char() == '"' && self.peek_char2() == '"' {
@@ -2160,14 +2209,16 @@ impl Lexer {
 
     /// RES-2619: read the content of a `'...'` char literal, consuming
     /// escape sequences and leaving `self.ch` at the closing `'`. If the
-    /// content is empty, malformed, or more than one scalar value, returns
-    /// the replacement character `\u{FFFD}` so the lexer always produces
-    /// a token instead of panicking. Full escape support via
+    /// literal is unterminated (no closing `'` on its line) or its content
+    /// is not exactly one scalar value, records a lexical error and returns
+    /// the replacement character `\u{FFFD}` as a recovery token so the
+    /// lexer never panics. Full escape support via
     /// `char_type::parse_char_inner`.
     fn read_char_inner(&mut self) -> char {
         let mut raw = String::new();
-        // Collect everything up to the closing `'` (or EOF).
-        while self.ch != '\'' && self.ch != '\0' {
+        // Collect everything up to the closing `'`. A char literal cannot
+        // span lines, so a newline (or EOF) means the quote was never closed.
+        while self.ch != '\'' && self.ch != '\0' && self.ch != '\n' {
             if self.ch == '\\' && self.read_position < self.input.len() {
                 raw.push('\\');
                 self.read_char(); // consume the character after `\`
@@ -2193,8 +2244,19 @@ impl Lexer {
             }
             self.read_char();
         }
-        // self.ch is now `'` (closing) or `\0` (EOF).
-        crate::char_type::parse_char_inner(&raw).unwrap_or('\u{FFFD}')
+        if self.ch != '\'' {
+            self.record_unterminated("character literal", "'");
+            return '\u{FFFD}';
+        }
+        crate::char_type::parse_char_inner(&raw).unwrap_or_else(|| {
+            self.lex_errors.push((
+                self.last_token_line,
+                self.last_token_column,
+                "invalid character literal — expected exactly one character or escape sequence"
+                    .to_string(),
+            ));
+            '\u{FFFD}'
+        })
     }
 
     /// RES-152: read the contents of a `b"..."` byte literal, leaving
@@ -2277,6 +2339,9 @@ impl Lexer {
                 out.extend_from_slice(s.as_bytes());
             }
             self.read_char();
+        }
+        if self.ch == '\0' {
+            self.record_unterminated("byte string literal", "\"");
         }
         out
     }
@@ -3754,6 +3819,13 @@ impl Parser {
             return;
         }
         let full = format!("{line}:{column}: {msg}");
+        // Enclosing constructs re-diagnose the token an inner one already
+        // rejected (`f(g(0..5))` reported the same missing `)` once per call
+        // level). An identical message at the identical position adds
+        // nothing, so report it once.
+        if self.errors.last() == Some(&full) {
+            return;
+        }
         if self.emit_errors {
             eprintln!("\x1B[31mParser error: {}\x1B[0m", full);
         }
@@ -3874,6 +3946,11 @@ impl Parser {
         } else {
             (self.lexer.next_token(), None)
         };
+        if !self.lexer.lex_errors.is_empty() {
+            for (line, column, message) in std::mem::take(&mut self.lexer.lex_errors) {
+                self.record_error_at(line, column, unclosed_diag_prefix(message));
+            }
+        }
         if matches!(new_token, Token::IntLiteral(0))
             && self.errors.len() < parser_recovery::MAX_PARSE_ERRORS
             && let Some(error) = integer_literal_diagnostics::recovered_overflow(
@@ -4495,6 +4572,19 @@ impl Parser {
     /// statement parser. That way a user's in-flight file doesn't
     /// cascade into unrelated parse errors just because of a typo.
     fn parse_attributed_item(&mut self) -> Node {
+        let raw = attr_source::capture(&self.lexer.input, self.current_line, self.current_column);
+        let node = self.parse_attributed_item_inner();
+        // `@pure` and `@repr(C)` are AST fields the formatter already prints.
+        if let Some(raw) = raw
+            && raw != "@pure"
+            && !raw.starts_with("@repr")
+        {
+            attr_source::record(&node, raw);
+        }
+        node
+    }
+
+    fn parse_attributed_item_inner(&mut self) -> Node {
         debug_assert_eq!(self.current_token, Token::At);
         let attr_line = self.current_line;
         self.next_token(); // skip '@'
@@ -13024,6 +13114,16 @@ pub(crate) fn format_integer_literal_overflow_error(
         "{prefix}<input>:{line}:{column}: error: integer literal `{literal}` overflows i64 (max {})",
         i64::MAX
     )
+}
+
+/// Tag a lexical "ran off the end of input" diagnostic with the registry's
+/// `E0003` unclosed-delimiter code when rich diagnostics are enabled.
+fn unclosed_diag_prefix(message: String) -> String {
+    if rich_diag_enabled() {
+        format!("[E0003] {message}")
+    } else {
+        message
+    }
 }
 
 /// RES-4115: gate for attaching the `E0010` registry code to runtime
@@ -30598,6 +30698,7 @@ fn parse_silent(src: &str) -> (Node, Vec<String>) {
 }
 
 fn parse_with_emit_errors(src: &str, emit_errors: bool) -> (Node, Vec<String>) {
+    attr_source::reset();
     let lexer = Lexer::new(src);
     let mut parser = if emit_errors {
         Parser::new(lexer)
@@ -37025,6 +37126,7 @@ mod tests {
             last_token_column: 1,
             last_token_offset: 0,
             logos_tokens: None,
+            lex_errors: Vec::new(),
         };
         lex.read_char();
         // RES-113: mirror the shebang-skip that `Lexer::new` applies

@@ -1,0 +1,35 @@
+// A function declared inside another function may call itself.
+//
+// The strict type checker hoists top-level functions before checking
+// any body, but a nested function used to be unbound while its own body
+// was checked, so `countdown_sum(n - 1)` below was rejected as an
+// undefined variable even though the program ran correctly.
+
+fn triangular(int n) -> int
+    requires n >= 0
+{
+    fn countdown_sum(int k) -> int {
+        if k <= 0 {
+            return 0;
+        }
+        return k + countdown_sum(k - 1);
+    }
+    return countdown_sum(n);
+}
+
+fn digits(int n) -> int
+    requires n >= 0
+{
+    fn count(int rest, int seen) -> int {
+        if rest < 10 {
+            return seen + 1;
+        }
+        return count(rest / 10, seen + 1);
+    }
+    return count(n, 0);
+}
+
+println(triangular(4));
+println(triangular(10));
+println(digits(7));
+println(digits(90210));

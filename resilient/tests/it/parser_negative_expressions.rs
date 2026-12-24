@@ -551,16 +551,21 @@ fn lexer_double_hash() {
 #[test]
 fn lexer_unterminated_block_comment() {
     let (out, code) = check_src("let x = 5; /* unclosed");
-    // Characterization: the lexer treats an unterminated block
-    // comment as running to EOF and accepts the program.
-    assert_eq!(code, Some(0), "lenient EOF comment; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:12: unterminated block comment"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 #[test]
 fn lexer_block_comment_nested_unclosed() {
     let (out, code) = check_src("let x = 5; /* outer /* nested\nprintln(x);\n");
-    // Characterization: nested unterminated comment also runs to EOF.
-    assert_eq!(code, Some(0), "lenient nested comment; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:12: unterminated block comment"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 // ============================================================================
@@ -584,9 +589,11 @@ fn lexer_bad_escape_incomplete() {
 #[test]
 fn lexer_unterminated_string() {
     let (out, code) = check_src("let x = \"unclosed");
-    // Characterization: an unterminated string runs to EOF and the
-    // program is accepted.
-    assert_eq!(code, Some(0), "lenient EOF string; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:9: unterminated string literal"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 // ============================================================================
@@ -596,15 +603,21 @@ fn lexer_unterminated_string() {
 #[test]
 fn lexer_hex_literal_empty() {
     let (out, code) = check_src("let x = 0x;\nprintln(x);\n");
-    // Characterization: `0x` with no digits is currently accepted.
-    assert_eq!(code, Some(0), "lenient empty hex literal; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:9: integer literal `0x` has no digits"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 #[test]
 fn lexer_binary_literal_empty() {
     let (out, code) = check_src("let x = 0b;\nprintln(x);\n");
-    // Characterization: `0b` with no digits is currently accepted.
-    assert_eq!(code, Some(0), "lenient empty binary literal; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:9: integer literal `0b` has no digits"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 #[test]

@@ -33,6 +33,30 @@ use crate::BackoffConfig;
 use crate::Node;
 use crate::Pattern;
 
+/// Everything `fmt_function` needs to reproduce a function header. Kept as
+/// one struct so a newly parsed signature component cannot be forgotten at
+/// one of the call sites (top-level fn, impl method, fn literal).
+struct FnParts<'a> {
+    name: Option<&'a str>,
+    type_params: &'a [String],
+    type_param_bounds: &'a [Vec<String>],
+    parameters: &'a [(String, String)],
+    /// Parallel to `parameters`; `Some` where the parameter has a default.
+    defaults: &'a [Option<Box<Node>>],
+    return_type: Option<&'a str>,
+    requires: &'a [Node],
+    ensures: &'a [Node],
+    fails: &'a [String],
+    recovers_to: Option<&'a Node>,
+    body: &'a Node,
+}
+
+/// `where I::Item: Show` is stored by the parser as the bound string
+/// `"I::Item:Show"` on type parameter `I`.
+fn is_projection_bound(bound: &str) -> bool {
+    bound.contains("::")
+}
+
 /// Canonical indent width, in spaces.
 const INDENT: &str = "    ";
 const INITIAL_OUTPUT_CAPACITY: usize = 1024;
@@ -226,6 +250,10 @@ impl Formatter {
     // ------------------------------------------------------------------
 
     fn fmt_stmt(&mut self, node: &Node) {
+        for attribute in crate::attr_source::for_item(node) {
+            self.write(&attribute);
+            self.newline();
+        }
         match node {
             Node::Use {
                 path,
@@ -260,27 +288,48 @@ impl Formatter {
                 requires,
                 ensures,
                 return_type,
+                type_params,
+                type_param_bounds,
+                defaults,
+                is_pub,
+                pure,
+                effects,
+                fails,
+                recovers_to,
                 ..
             } => {
-                self.fmt_function(
-                    Some(name),
+                if *is_pub {
+                    self.write("pub ");
+                }
+                self.fmt_effect_annotation(*pure, effects);
+                self.fmt_function(FnParts {
+                    name: Some(name),
+                    type_params,
+                    type_param_bounds,
                     parameters,
-                    return_type.as_deref(),
+                    defaults,
+                    return_type: return_type.as_deref(),
                     requires,
                     ensures,
+                    fails,
+                    recovers_to: recovers_to.as_deref(),
                     body,
-                );
+                });
             }
             Node::StructDecl {
                 name,
                 type_params,
                 fields,
                 repr_c,
+                is_pub,
                 ..
             } => {
                 if *repr_c {
                     self.write("@repr(C)");
                     self.newline();
+                }
+                if *is_pub {
+                    self.write("pub ");
                 }
                 // RES-928/RES-4032: tuple structs — `struct Name(T1, T2);`
                 // — are represented with synthesized positional field
@@ -374,24 +423,56 @@ impl Formatter {
                 self.write("}");
                 self.newline();
             }
-            Node::TraitDecl { name, methods, .. } => {
-                self.write_args(format_args!("trait {} {{", name));
+            Node::TraitDecl {
+                name,
+                methods,
+                associated_types,
+                supers,
+                ..
+            } => {
+                self.write_args(format_args!("trait {}", name));
+                for (i, parent) in supers.iter().enumerate() {
+                    self.write(if i == 0 { " extends " } else { " + " });
+                    self.write(parent);
+                }
+                self.write(" {");
                 self.newline();
                 self.indent();
+                for assoc in associated_types {
+                    self.write_args(format_args!("type {};", assoc.name));
+                    self.newline();
+                }
                 for sig in methods {
-                    let self_token = if sig.takes_self { "self" } else { "" };
-                    let extras = sig
-                        .param_arity
-                        .saturating_sub(if sig.takes_self { 1 } else { 0 });
-                    self.write_args(format_args!("fn {}({}", sig.name, self_token));
-                    for i in 0..extras {
-                        if i > 0 || sig.takes_self {
+                    self.write_args(format_args!("fn {}(", sig.name));
+                    for (i, param) in sig.params.iter().enumerate() {
+                        if i > 0 {
                             self.write(", ");
                         }
-                        self.write_args(format_args!("_{i}"));
+                        // Untyped parameters (and `self`) are recorded with
+                        // the placeholder type `any`; print them bare.
+                        match sig.param_types.get(i).map(String::as_str) {
+                            Some("any") | None => {}
+                            Some(ty) => self.write_args(format_args!("{} ", ty)),
+                        }
+                        self.write(param);
                     }
-                    self.write(");");
-                    self.newline();
+                    self.write(")");
+                    if let Some(rt) = &sig.return_type {
+                        self.write_args(format_args!(" -> {}", rt));
+                    }
+                    match &sig.default_body {
+                        Some(body) => {
+                            self.write(" ");
+                            self.fmt_block_like(body);
+                            if !self.out.ends_with('\n') {
+                                self.newline();
+                            }
+                        }
+                        None => {
+                            self.write(";");
+                            self.newline();
+                        }
+                    }
                 }
                 self.dedent();
                 self.write("}");
@@ -407,22 +488,46 @@ impl Formatter {
                 self.write("unsafe ");
                 self.fmt_stmt(body);
             }
-            // RES-400 PR 1: re-emit a payload-less enum declaration.
-            // PR 2 will extend this with payload kinds (named-field
-            // and tuple-style); the format follows Rust convention so
-            // upstream IDE tooling can reuse syntax-highlighting.
+            // RES-400: re-emit an enum declaration, including its type
+            // parameters and each variant's tuple or named-field payload.
             Node::EnumDecl {
                 name,
+                type_params,
                 variants,
                 is_pub,
                 ..
             } => {
                 let visibility = if *is_pub { "pub " } else { "" };
-                self.write_args(format_args!("{}enum {} {{", visibility, name));
+                self.write_args(format_args!("{}enum {}", visibility, name));
+                self.fmt_type_params(type_params);
+                self.write(" {");
                 self.newline();
                 self.indent();
                 for (i, v) in variants.iter().enumerate() {
                     self.write(&v.name);
+                    match &v.payload {
+                        crate::EnumPayload::None => {}
+                        crate::EnumPayload::Tuple(types) => {
+                            self.write("(");
+                            for (j, ty) in types.iter().enumerate() {
+                                if j > 0 {
+                                    self.write(", ");
+                                }
+                                self.write(ty);
+                            }
+                            self.write(")");
+                        }
+                        crate::EnumPayload::Named(fields) => {
+                            self.write(" { ");
+                            for (j, field) in fields.iter().enumerate() {
+                                if j > 0 {
+                                    self.write(", ");
+                                }
+                                self.write_args(format_args!("{}: {}", field.name, field.ty));
+                            }
+                            self.write(" }");
+                        }
+                    }
                     if i + 1 < variants.len() {
                         self.write(",");
                     }
@@ -994,32 +1099,47 @@ impl Formatter {
     // function definition (shared between named + literal forms)
     // ------------------------------------------------------------------
 
-    fn fmt_function(
-        &mut self,
-        name: Option<&str>,
-        parameters: &[(String, String)],
-        return_type: Option<&str>,
-        requires: &[Node],
-        ensures: &[Node],
-        body: &Node,
-    ) {
+    fn fmt_function(&mut self, parts: FnParts<'_>) {
+        let FnParts {
+            name,
+            type_params,
+            type_param_bounds,
+            parameters,
+            defaults,
+            return_type,
+            requires,
+            ensures,
+            fails,
+            recovers_to,
+            body,
+        } = parts;
         self.write("fn");
         if let Some(n) = name {
             self.write_args(format_args!(" {}", n));
         }
+        self.fmt_bounded_type_params(type_params, type_param_bounds);
         self.write("(");
         for (i, (ty, pname)) in parameters.iter().enumerate() {
             if i > 0 {
                 self.write(", ");
             }
             self.write_args(format_args!("{} {}", ty, pname));
+            if let Some(Some(default)) = defaults.get(i) {
+                self.write(" = ");
+                self.fmt_expr(default);
+            }
         }
         self.write(")");
         if let Some(rt) = return_type {
             self.write_args(format_args!(" -> {}", rt));
         }
+        self.fmt_projection_where_clause(type_param_bounds);
 
-        if !requires.is_empty() || !ensures.is_empty() {
+        let has_clauses = !requires.is_empty()
+            || !ensures.is_empty()
+            || !fails.is_empty()
+            || recovers_to.is_some();
+        if has_clauses {
             self.newline();
             self.indent();
             for r in requires {
@@ -1030,6 +1150,21 @@ impl Formatter {
             for e in ensures {
                 self.write("ensures ");
                 self.fmt_expr(e);
+                self.newline();
+            }
+            if !fails.is_empty() {
+                self.write("fails ");
+                for (i, variant) in fails.iter().enumerate() {
+                    if i > 0 {
+                        self.write(", ");
+                    }
+                    self.write(variant);
+                }
+                self.newline();
+            }
+            if let Some(recovery) = recovers_to {
+                self.write("recovers_to: ");
+                self.fmt_expr(recovery);
                 self.newline();
             }
             self.dedent();
@@ -1059,6 +1194,59 @@ impl Formatter {
         self.write(">");
     }
 
+    /// Print `<T, U: Bound + Other>` for a generic function. Bounds written
+    /// in a `where` clause are merged into `bounds` by the parser, so they
+    /// come back out in the equivalent inline form.
+    fn fmt_bounded_type_params(&mut self, params: &[String], bounds: &[Vec<String>]) {
+        if params.is_empty() {
+            return;
+        }
+        self.write("<");
+        for (i, p) in params.iter().enumerate() {
+            if i > 0 {
+                self.write(", ");
+            }
+            self.write(p);
+            let these = bounds.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let mut first = true;
+            for b in these.iter().filter(|b| !is_projection_bound(b)) {
+                self.write(if first { ": " } else { " + " });
+                first = false;
+                // The parser stores the `type` effect-kind keyword as "effect".
+                self.write(if b == "effect" { "type" } else { b });
+            }
+        }
+        self.write(">");
+    }
+
+    /// Associated-type projection bounds (`where I::Item: Show`) have no
+    /// inline spelling, so they are re-emitted as a `where` clause.
+    fn fmt_projection_where_clause(&mut self, bounds: &[Vec<String>]) {
+        let mut first = true;
+        for bound in bounds.iter().flatten() {
+            if let Some((subject, trait_name)) = bound.rsplit_once(':')
+                && is_projection_bound(bound)
+            {
+                self.write(if first { " where " } else { ", " });
+                first = false;
+                self.write_args(format_args!("{}: {}", subject, trait_name));
+            }
+        }
+    }
+
+    /// Re-emit the purity annotation a function was declared with. `@pure`
+    /// (checked attribute) and `pure fn` (effect keyword) are distinct in
+    /// the AST, so each comes back in its own spelling. `io fn` is the
+    /// default effect and is indistinguishable from a bare `fn`.
+    fn fmt_effect_annotation(&mut self, pure_attr: bool, effects: &crate::EffectSet) {
+        if pure_attr {
+            self.write("@pure");
+            self.newline();
+        } else if effects.pure {
+            self.write("pure ");
+        }
+    }
+
     /// RES-4032: format a method inside an `impl` block.
     ///
     /// `parse_method` (RES-290) stores each method's AST name mangled
@@ -1075,21 +1263,34 @@ impl Formatter {
             requires,
             ensures,
             return_type,
+            type_params,
+            type_param_bounds,
+            defaults,
+            pure,
+            effects,
+            fails,
+            recovers_to,
             ..
         } = node
         {
+            self.fmt_effect_annotation(*pure, effects);
             let display_name = name
                 .strip_prefix(struct_name)
                 .and_then(|rest| rest.strip_prefix('$'))
                 .unwrap_or(name);
-            self.fmt_function(
-                Some(display_name),
+            self.fmt_function(FnParts {
+                name: Some(display_name),
+                type_params,
+                type_param_bounds,
                 parameters,
-                return_type.as_deref(),
+                defaults,
+                return_type: return_type.as_deref(),
                 requires,
                 ensures,
+                fails,
+                recovers_to: recovers_to.as_deref(),
                 body,
-            );
+            });
         } else {
             self.fmt_stmt(node);
         }
@@ -1403,18 +1604,24 @@ impl Formatter {
                 requires,
                 ensures,
                 return_type,
+                recovers_to,
                 ..
             } => {
                 // Anonymous fn inside an expression context: reuse the
                 // shared function-renderer with `name = None`.
-                self.fmt_function(
-                    None,
+                self.fmt_function(FnParts {
+                    name: None,
+                    type_params: &[],
+                    type_param_bounds: &[],
                     parameters,
-                    return_type.as_deref(),
+                    defaults: &[],
+                    return_type: return_type.as_deref(),
                     requires,
                     ensures,
+                    fails: &[],
+                    recovers_to: recovers_to.as_deref(),
                     body,
-                );
+                });
             }
             Node::Match {
                 scrutinee, arms, ..
@@ -1432,6 +1639,15 @@ impl Formatter {
                     }
                     self.write(" => ");
                     self.fmt_expr(body);
+                    // A block-bodied arm ends its own line; pull the arm
+                    // separator back up onto the closing brace instead of
+                    // stranding a lone `,` on the next line.
+                    if self.at_line_start {
+                        while self.out.ends_with('\n') {
+                            self.out.pop();
+                        }
+                        self.at_line_start = false;
+                    }
                     self.write(",");
                     self.newline();
                 }
@@ -2590,6 +2806,185 @@ struct Point {
             elapsed < budget,
             "formatting {checked} example files ({total_lines} lines) took \
              {elapsed:?}, budget {budget:?} (TOOLING_QUALITY.md: 10K LOC / 1s)"
+        );
+    }
+    /// Format `src`, assert the output reparses and is a fixed point, and
+    /// return it. Shared by the lossless round-trip regressions below.
+    fn fmt_stable(src: &str) -> String {
+        let (program, errs) = parse(src);
+        assert!(errs.is_empty(), "parse errors: {errs:?}");
+        let once = Formatter::format(&program);
+        let (reparsed, errs) = parse(&once);
+        assert!(errs.is_empty(), "re-parse failed: {errs:?}\n{once}");
+        assert_eq!(once, Formatter::format(&reparsed), "not idempotent");
+        once
+    }
+
+    #[test]
+    fn fmt_keeps_function_type_params_and_bounds() {
+        let out = fmt_stable(
+            "fn id<T>(T x) -> T { return x; }\n\
+             fn show<T: Display + Clone, U>(T x, U y) -> T { return x; }\n\
+             fn pick<T>(T x) -> T where T: Ord { return x; }",
+        );
+        assert!(out.contains("fn id<T>(T x) -> T {"), "{out}");
+        assert!(
+            out.contains("fn show<T: Display + Clone, U>(T x, U y) -> T {"),
+            "{out}"
+        );
+        assert!(out.contains("fn pick<T: Ord>(T x) -> T {"), "{out}");
+        let projected = fmt_stable(
+            "trait Show { fn show(self) -> string; }\n\
+             fn<I: Clone> collect(I it) where I::Item: Show { println(it); }",
+        );
+        assert!(
+            projected.contains("fn collect<I: Clone>(I it) where I::Item: Show {"),
+            "{projected}"
+        );
+    }
+    #[test]
+    fn fmt_keeps_pub_on_functions_and_structs() {
+        let out = fmt_stable(
+            "pub fn area(int w, int h) -> int { return w * h; }\n\
+             pub struct Point { int x, int y }\n\
+             pub struct Pair(int, int);\n\
+             fn hidden(int x) -> int { return x; }\n\
+             struct Local { int z }",
+        );
+        assert!(out.contains("pub fn area(int w, int h) -> int {"), "{out}");
+        assert!(out.contains("pub struct Point {"), "{out}");
+        assert!(out.contains("pub struct Pair(int, int);"), "{out}");
+        assert!(out.contains("\nfn hidden("), "{out}");
+        assert!(out.contains("\nstruct Local {"), "{out}");
+    }
+    #[test]
+    fn fmt_keeps_default_parameter_values() {
+        let out = fmt_stable(
+            "fn scale(int x, int factor = 2, string unit = \"mm\") -> int { return x * factor; }\n\
+             println(scale(3));",
+        );
+        assert!(
+            out.contains("fn scale(int x, int factor = 2, string unit = \"mm\") -> int {"),
+            "{out}"
+        );
+    }
+    #[test]
+    fn fmt_keeps_purity_annotations() {
+        let out = fmt_stable(
+            "@pure fn sq(int x) -> int { return x * x; }\n\
+             pure fn cube(int x) -> int { return x * x * x; }\n\
+             io fn log(int x) { println(x); }\n\
+             fn plain(int x) -> int { return x; }",
+        );
+        assert!(out.contains("@pure\nfn sq(int x) -> int {"), "{out}");
+        assert!(out.contains("pure fn cube(int x) -> int {"), "{out}");
+        assert!(out.contains("\nfn log(int x) {"), "{out}");
+        assert!(out.contains("\nfn plain(int x) -> int {"), "{out}");
+    }
+    #[test]
+    fn fmt_keeps_fails_and_recovers_to_clauses() {
+        let out = fmt_stable(
+            "fn read(int addr) -> int requires addr >= 0 fails Timeout, BusError { return addr; }\n\
+             fn init(int x) -> int recovers_to: result == 0 { return 0; }\n\
+             let f = fn(int x) -> int recovers_to: result == 0 { return 0; };",
+        );
+        assert!(
+            out.contains(
+                "fn read(int addr) -> int\n    requires addr >= 0\n    fails Timeout, BusError\n{"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn init(int x) -> int\n    recovers_to: result == 0\n{"),
+            "{out}"
+        );
+        assert_eq!(out.matches("recovers_to: result == 0").count(), 2, "{out}");
+    }
+    #[test]
+    fn fmt_keeps_enum_payloads_and_type_params() {
+        let out = fmt_stable(
+            "enum Shape { Circle { r: float, label: string }, Pair(int, int), Unit }\n\
+             pub enum Either<L, R> { Left(L), Right(R) }\n\
+             let s = Shape::Pair(1, 2);",
+        );
+        assert!(
+            out.contains(
+                "enum Shape {\n    Circle { r: float, label: string },\n    Pair(int, int),\n    Unit\n}"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("pub enum Either<L, R> {\n    Left(L),\n    Right(R)\n}"),
+            "{out}"
+        );
+    }
+    #[test]
+    fn fmt_keeps_trait_signatures_defaults_and_supertraits() {
+        let out = fmt_stable(
+            "trait Named { fn name(self) -> string; }\n\
+             trait Greeter extends Named + Display {\n\
+                 type Output;\n\
+                 fn greet(self, string prefix, int times) -> string;\n\
+                 fn loud(self) -> string { return self.name() + \"!\"; }\n\
+                 fn reset(self);\n\
+             }",
+        );
+        assert!(
+            out.contains("trait Greeter extends Named + Display {"),
+            "{out}"
+        );
+        assert!(out.contains("    type Output;\n"), "{out}");
+        assert!(
+            out.contains("    fn greet(self, string prefix, int times) -> string;\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "    fn loud(self) -> string {\n        return self.name() + \"!\";\n    }\n"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("    fn reset(self);\n"), "{out}");
+    }
+    #[test]
+    fn fmt_keeps_item_attributes() {
+        let out = fmt_stable(
+            "#[must_tail_call]\n\
+             fn count(int n) -> int { if n <= 0 { return 0; } return count(n - 1); }\n\
+             #[no_alloc] #[wcet(100)] fn tick(int x) -> int { return x; }\n\
+             @ai_generated fn helper(int x) -> int { return x; }\n\
+             fn plain(int x) -> int { return x; }",
+        );
+        assert!(
+            out.contains("#[must_tail_call]\nfn count(int n) -> int {"),
+            "{out}"
+        );
+        assert!(
+            out.contains("#[no_alloc]\n#[wcet(100)]\nfn tick(int x) -> int {"),
+            "{out}"
+        );
+        assert!(
+            out.contains("@ai_generated\nfn helper(int x) -> int {"),
+            "{out}"
+        );
+        assert!(out.contains("}\n\nfn plain(int x) -> int {"), "{out}");
+    }
+    #[test]
+    fn fmt_block_bodied_match_arm_keeps_comma_on_closing_brace() {
+        let out = fmt_stable(
+            "fn name(int n) -> string {\n\
+                 match n { 0 => { return \"zero\"; } 1 => \"one\", _ => { } };\n\
+                 return \"many\";\n\
+             }",
+        );
+        assert!(
+            out.contains("        0 => {\n            return \"zero\";\n        },\n"),
+            "{out}"
+        );
+        assert!(out.contains("        1 => \"one\",\n"), "{out}");
+        assert!(
+            !out.lines().any(|line| line.trim() == ","),
+            "stray separator line: {out}"
         );
     }
 }
