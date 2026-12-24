@@ -1,0 +1,15 @@
+// Short array helpers are global functions as well as dot-call methods:
+// `sort(xs)` and `xs.sort()` are the same builtin (`array_sort`).
+// The strict type checker accepts both spellings.
+
+let xs = [3, 1, 2, 2];
+println(sort(xs));
+println(sort_desc(xs));
+println(reverse(xs));
+println(dedup(sort(xs)));
+println(flatten([[1], [2, 3]]));
+println(join(["a", "b"], "-"));
+println(has(xs, 3));
+println(xs.sort());
+println(xs.has(9));
+println(["x", "y"].join("+"));

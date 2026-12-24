@@ -4228,6 +4228,22 @@ impl TypeChecker {
                         return_type: Box::new(Type::String),
                     },
                 );
+                // RES-2734 registered these short names as runtime builtins
+                // ("convenient global function aliases" of the `array_*`
+                // forms, also used for `arr.sort()` dot-calls) but never
+                // told the checker, so `join(xs, ",")` ran correctly while
+                // strict type checking rejected it as an undefined variable.
+                for alias in ["sort", "sort_desc", "reverse", "flatten", "dedup"] {
+                    env.set(alias.to_string(), fn_array_to_array());
+                }
+                env.set(
+                    "join".to_string(),
+                    Type::Function {
+                        params: vec![Type::Any, Type::String],
+                        return_type: Box::new(Type::String),
+                    },
+                );
+                env.set("has".to_string(), fn_any_any_to_bool());
                 // RES-425: scalar-to-string conversion.
                 env.set(
                     "to_string".to_string(),
