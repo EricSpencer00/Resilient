@@ -33,6 +33,26 @@ use crate::BackoffConfig;
 use crate::Node;
 use crate::Pattern;
 
+/// Everything `fmt_function` needs to reproduce a function header. Kept as
+/// one struct so a newly parsed signature component cannot be forgotten at
+/// one of the call sites (top-level fn, impl method, fn literal).
+struct FnParts<'a> {
+    name: Option<&'a str>,
+    type_params: &'a [String],
+    type_param_bounds: &'a [Vec<String>],
+    parameters: &'a [(String, String)],
+    return_type: Option<&'a str>,
+    requires: &'a [Node],
+    ensures: &'a [Node],
+    body: &'a Node,
+}
+
+/// `where I::Item: Show` is stored by the parser as the bound string
+/// `"I::Item:Show"` on type parameter `I`.
+fn is_projection_bound(bound: &str) -> bool {
+    bound.contains("::")
+}
+
 /// Canonical indent width, in spaces.
 const INDENT: &str = "    ";
 const INITIAL_OUTPUT_CAPACITY: usize = 1024;
@@ -260,16 +280,20 @@ impl Formatter {
                 requires,
                 ensures,
                 return_type,
+                type_params,
+                type_param_bounds,
                 ..
             } => {
-                self.fmt_function(
-                    Some(name),
+                self.fmt_function(FnParts {
+                    name: Some(name),
+                    type_params,
+                    type_param_bounds,
                     parameters,
-                    return_type.as_deref(),
+                    return_type: return_type.as_deref(),
                     requires,
                     ensures,
                     body,
-                );
+                });
             }
             Node::StructDecl {
                 name,
@@ -994,19 +1018,22 @@ impl Formatter {
     // function definition (shared between named + literal forms)
     // ------------------------------------------------------------------
 
-    fn fmt_function(
-        &mut self,
-        name: Option<&str>,
-        parameters: &[(String, String)],
-        return_type: Option<&str>,
-        requires: &[Node],
-        ensures: &[Node],
-        body: &Node,
-    ) {
+    fn fmt_function(&mut self, parts: FnParts<'_>) {
+        let FnParts {
+            name,
+            type_params,
+            type_param_bounds,
+            parameters,
+            return_type,
+            requires,
+            ensures,
+            body,
+        } = parts;
         self.write("fn");
         if let Some(n) = name {
             self.write_args(format_args!(" {}", n));
         }
+        self.fmt_bounded_type_params(type_params, type_param_bounds);
         self.write("(");
         for (i, (ty, pname)) in parameters.iter().enumerate() {
             if i > 0 {
@@ -1018,6 +1045,7 @@ impl Formatter {
         if let Some(rt) = return_type {
             self.write_args(format_args!(" -> {}", rt));
         }
+        self.fmt_projection_where_clause(type_param_bounds);
 
         if !requires.is_empty() || !ensures.is_empty() {
             self.newline();
@@ -1059,6 +1087,46 @@ impl Formatter {
         self.write(">");
     }
 
+    /// Print `<T, U: Bound + Other>` for a generic function. Bounds written
+    /// in a `where` clause are merged into `bounds` by the parser, so they
+    /// come back out in the equivalent inline form.
+    fn fmt_bounded_type_params(&mut self, params: &[String], bounds: &[Vec<String>]) {
+        if params.is_empty() {
+            return;
+        }
+        self.write("<");
+        for (i, p) in params.iter().enumerate() {
+            if i > 0 {
+                self.write(", ");
+            }
+            self.write(p);
+            let these = bounds.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let mut first = true;
+            for b in these.iter().filter(|b| !is_projection_bound(b)) {
+                self.write(if first { ": " } else { " + " });
+                first = false;
+                // The parser stores the `type` effect-kind keyword as "effect".
+                self.write(if b == "effect" { "type" } else { b });
+            }
+        }
+        self.write(">");
+    }
+
+    /// Associated-type projection bounds (`where I::Item: Show`) have no
+    /// inline spelling, so they are re-emitted as a `where` clause.
+    fn fmt_projection_where_clause(&mut self, bounds: &[Vec<String>]) {
+        let mut first = true;
+        for bound in bounds.iter().flatten() {
+            if let Some((subject, trait_name)) = bound.rsplit_once(':')
+                && is_projection_bound(bound)
+            {
+                self.write(if first { " where " } else { ", " });
+                first = false;
+                self.write_args(format_args!("{}: {}", subject, trait_name));
+            }
+        }
+    }
+
     /// RES-4032: format a method inside an `impl` block.
     ///
     /// `parse_method` (RES-290) stores each method's AST name mangled
@@ -1075,6 +1143,8 @@ impl Formatter {
             requires,
             ensures,
             return_type,
+            type_params,
+            type_param_bounds,
             ..
         } = node
         {
@@ -1082,14 +1152,16 @@ impl Formatter {
                 .strip_prefix(struct_name)
                 .and_then(|rest| rest.strip_prefix('$'))
                 .unwrap_or(name);
-            self.fmt_function(
-                Some(display_name),
+            self.fmt_function(FnParts {
+                name: Some(display_name),
+                type_params,
+                type_param_bounds,
                 parameters,
-                return_type.as_deref(),
+                return_type: return_type.as_deref(),
                 requires,
                 ensures,
                 body,
-            );
+            });
         } else {
             self.fmt_stmt(node);
         }
@@ -1407,14 +1479,16 @@ impl Formatter {
             } => {
                 // Anonymous fn inside an expression context: reuse the
                 // shared function-renderer with `name = None`.
-                self.fmt_function(
-                    None,
+                self.fmt_function(FnParts {
+                    name: None,
+                    type_params: &[],
+                    type_param_bounds: &[],
                     parameters,
-                    return_type.as_deref(),
+                    return_type: return_type.as_deref(),
                     requires,
                     ensures,
                     body,
-                );
+                });
             }
             Node::Match {
                 scrutinee, arms, ..
@@ -2590,6 +2664,40 @@ struct Point {
             elapsed < budget,
             "formatting {checked} example files ({total_lines} lines) took \
              {elapsed:?}, budget {budget:?} (TOOLING_QUALITY.md: 10K LOC / 1s)"
+        );
+    }
+    /// Format `src`, assert the output reparses and is a fixed point, and
+    /// return it. Shared by the lossless round-trip regressions below.
+    fn fmt_stable(src: &str) -> String {
+        let (program, errs) = parse(src);
+        assert!(errs.is_empty(), "parse errors: {errs:?}");
+        let once = Formatter::format(&program);
+        let (reparsed, errs) = parse(&once);
+        assert!(errs.is_empty(), "re-parse failed: {errs:?}\n{once}");
+        assert_eq!(once, Formatter::format(&reparsed), "not idempotent");
+        once
+    }
+
+    #[test]
+    fn fmt_keeps_function_type_params_and_bounds() {
+        let out = fmt_stable(
+            "fn id<T>(T x) -> T { return x; }\n\
+             fn show<T: Display + Clone, U>(T x, U y) -> T { return x; }\n\
+             fn pick<T>(T x) -> T where T: Ord { return x; }",
+        );
+        assert!(out.contains("fn id<T>(T x) -> T {"), "{out}");
+        assert!(
+            out.contains("fn show<T: Display + Clone, U>(T x, U y) -> T {"),
+            "{out}"
+        );
+        assert!(out.contains("fn pick<T: Ord>(T x) -> T {"), "{out}");
+        let projected = fmt_stable(
+            "trait Show { fn show(self) -> string; }\n\
+             fn<I: Clone> collect(I it) where I::Item: Show { println(it); }",
+        );
+        assert!(
+            projected.contains("fn collect<I: Clone>(I it) where I::Item: Show {"),
+            "{projected}"
         );
     }
 }
