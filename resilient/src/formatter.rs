@@ -282,8 +282,12 @@ impl Formatter {
                 return_type,
                 type_params,
                 type_param_bounds,
+                is_pub,
                 ..
             } => {
+                if *is_pub {
+                    self.write("pub ");
+                }
                 self.fmt_function(FnParts {
                     name: Some(name),
                     type_params,
@@ -300,11 +304,15 @@ impl Formatter {
                 type_params,
                 fields,
                 repr_c,
+                is_pub,
                 ..
             } => {
                 if *repr_c {
                     self.write("@repr(C)");
                     self.newline();
+                }
+                if *is_pub {
+                    self.write("pub ");
                 }
                 // RES-928/RES-4032: tuple structs — `struct Name(T1, T2);`
                 // — are represented with synthesized positional field
@@ -2699,5 +2707,20 @@ struct Point {
             projected.contains("fn collect<I: Clone>(I it) where I::Item: Show {"),
             "{projected}"
         );
+    }
+    #[test]
+    fn fmt_keeps_pub_on_functions_and_structs() {
+        let out = fmt_stable(
+            "pub fn area(int w, int h) -> int { return w * h; }\n\
+             pub struct Point { int x, int y }\n\
+             pub struct Pair(int, int);\n\
+             fn hidden(int x) -> int { return x; }\n\
+             struct Local { int z }",
+        );
+        assert!(out.contains("pub fn area(int w, int h) -> int {"), "{out}");
+        assert!(out.contains("pub struct Point {"), "{out}");
+        assert!(out.contains("pub struct Pair(int, int);"), "{out}");
+        assert!(out.contains("\nfn hidden("), "{out}");
+        assert!(out.contains("\nstruct Local {"), "{out}");
     }
 }
