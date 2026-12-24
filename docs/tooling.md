@@ -282,10 +282,30 @@ rz fmt --in-place resilient/examples/hello.rz # overwrite the file
 Exit codes: `0` = formatted, `1` = parse errors (formatter refuses
 to touch broken input), `2` = usage error.
 
+**What is preserved.** Formatting changes layout only. Everything
+that affects what a program means is printed back: `pub`, generic
+type parameters and their bounds (a `where` clause on a plain type
+parameter comes back in the equivalent inline form; associated-type
+bounds stay in a `where` clause), default parameter values, `@pure`
+/ `pure`, `requires` / `ensures` / `fails` / `recovers_to:` clauses,
+enum variant payloads, trait method signatures and default bodies,
+supertraits, and item attributes (`#[...]`, `@refines(...)`, ...),
+which are re-emitted verbatim on the lines above the item.
+
 **Known limitation.** The formatter is a structural round-trip,
 and the parser discards comments. Comments are not preserved today.
 Run `fmt` only on code you're willing to re-attach comments to by
 hand; comment-preserving formatting is not available yet.
+
+Two smaller caveats:
+
+- An item disabled by an inactive `#[cfg(...)]` is removed by the
+  parser before the formatter sees it, so it is not printed. Format
+  with the same `--feature` / `--target` / `--cfg` flags you build
+  with, or keep such files out of `fmt --in-place`.
+- Call sites are printed after named-argument and default-argument
+  lowering: `scale(factor: 2, x: 3)` comes back as `scale(3, 2)`, and
+  an omitted default argument is written out explicitly.
 
 ### `rz fmt --check <file>...` (CI / pre-commit mode)
 
@@ -326,6 +346,11 @@ acceptance tests against the full `resilient/examples/` corpus — see
 `docs/TOOLING_QUALITY.md` for the standards and
 `resilient/src/formatter.rs`'s
 `fmt_idempotent_and_within_perf_budget_across_example_corpus` test.
+Behaviour preservation is tested separately, because idempotence
+cannot detect a construct the printer drops (dropping it twice is
+still a fixed point): `resilient/tests/fmt_preserves_behavior.rs`
+formats every golden example, runs the formatted copy, and requires
+the same stdout and exit status as the original.
 
 ## Package tooling
 
