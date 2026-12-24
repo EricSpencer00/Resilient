@@ -94,148 +94,24 @@ fn collect_fn_declarations(stmts: &[Spanned<Node>], declared: &mut HashMap<Strin
     }
 }
 
+/// Record every function name `node` refers to.
+///
+/// A reference is any identifier occurrence, not only a direct callee: a
+/// function passed as a callback (`array_map(xs, double)`) or bound to a
+/// variable (`let f = double;`) is in use even though no call names it.
+/// Module-qualified references (`checks::f`) count for the declared name
+/// `f`. The shared AST walker visits every expression position, so calls
+/// inside `assert`, collection literals, ranges, loop invariants,
+/// quantifiers and destructuring are all seen.
 fn collect_called_names(node: &Node, called: &mut HashSet<String>) {
-    match node {
-        Node::CallExpression {
-            function,
-            arguments,
-            ..
-        } => {
-            if let Node::Identifier { name, .. } = function.as_ref() {
-                called.insert(name.clone());
+    crate::uniqueness_walk::visit(node, &mut |n| {
+        if let Node::Identifier { name, .. } = n {
+            if let Some((_, unqualified)) = name.rsplit_once("::") {
+                called.insert(unqualified.to_string());
             }
-            collect_called_names(function, called);
-            for arg in arguments {
-                collect_called_names(arg, called);
-            }
+            called.insert(name.clone());
         }
-        Node::Program(stmts) => {
-            for s in stmts {
-                collect_called_names(&s.node, called);
-            }
-        }
-        Node::Function {
-            body,
-            requires,
-            ensures,
-            ..
-        } => {
-            collect_called_names(body, called);
-            for r in requires {
-                collect_called_names(r, called);
-            }
-            for e in ensures {
-                collect_called_names(e, called);
-            }
-        }
-        Node::Block { stmts, .. } => {
-            for s in stmts {
-                collect_called_names(s, called);
-            }
-        }
-        Node::ExpressionStatement { expr, .. } => collect_called_names(expr, called),
-        Node::LetStatement { value, .. } => collect_called_names(value, called),
-        Node::StaticLet { value, .. } => collect_called_names(value, called),
-        Node::Const { value, .. } => collect_called_names(value, called),
-        Node::Assignment { value, .. } => collect_called_names(value, called),
-        Node::ReturnStatement { value: Some(v), .. } => collect_called_names(v, called),
-        Node::IfStatement {
-            condition,
-            consequence,
-            alternative,
-            ..
-        } => {
-            collect_called_names(condition, called);
-            collect_called_names(consequence, called);
-            if let Some(e) = alternative {
-                collect_called_names(e, called);
-            }
-        }
-        Node::WhileStatement {
-            condition, body, ..
-        } => {
-            collect_called_names(condition, called);
-            collect_called_names(body, called);
-        }
-        Node::ForInStatement { iterable, body, .. } => {
-            collect_called_names(iterable, called);
-            collect_called_names(body, called);
-        }
-        Node::InfixExpression { left, right, .. } => {
-            collect_called_names(left, called);
-            collect_called_names(right, called);
-        }
-        Node::PrefixExpression { right, .. } => collect_called_names(right, called),
-        Node::IndexExpression { target, index, .. } => {
-            collect_called_names(target, called);
-            collect_called_names(index, called);
-        }
-        Node::FieldAccess { target, .. } => collect_called_names(target, called),
-        Node::FieldAssignment { target, value, .. } => {
-            collect_called_names(target, called);
-            collect_called_names(value, called);
-        }
-        Node::ArrayLiteral { items, .. } => {
-            for e in items {
-                collect_called_names(e, called);
-            }
-        }
-        Node::TupleLiteral { items, .. } => {
-            for e in items {
-                collect_called_names(e, called);
-            }
-        }
-        Node::StructLiteral { fields, base, .. } => {
-            for (_, v) in fields {
-                collect_called_names(v, called);
-            }
-            if let Some(b) = base {
-                collect_called_names(b, called);
-            }
-        }
-        Node::Match {
-            scrutinee, arms, ..
-        } => {
-            collect_called_names(scrutinee, called);
-            for (_, guard, body) in arms {
-                if let Some(g) = guard {
-                    collect_called_names(g, called);
-                }
-                collect_called_names(body, called);
-            }
-        }
-        Node::FunctionLiteral { body, .. } => collect_called_names(body, called),
-        Node::ImplBlock { methods, .. } => {
-            for m in methods {
-                collect_called_names(m, called);
-            }
-        }
-        Node::ModuleDecl { body, .. } => {
-            for child in body {
-                collect_called_names(child, called);
-            }
-        }
-        Node::TryExpression { expr, .. } => collect_called_names(expr, called),
-        Node::OptionalChain { object, .. } => collect_called_names(object, called),
-        Node::InterpolatedString { parts, .. } => {
-            for part in parts {
-                if let crate::string_interp::StringPart::Expr(e) = part {
-                    collect_called_names(e, called);
-                }
-            }
-        }
-        Node::LiveBlock { body, .. } => collect_called_names(body, called),
-        Node::Slice { target, lo, hi, .. } => {
-            collect_called_names(target, called);
-            if let Some(l) = lo {
-                collect_called_names(l, called);
-            }
-            if let Some(h) = hi {
-                collect_called_names(h, called);
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -636,6 +512,75 @@ mod tests {
     }
 
     // ---- unused functions ----
+
+    fn never_called(src: &str) -> Vec<String> {
+        warnings(src)
+            .into_iter()
+            .filter(|m| m.contains("is never called"))
+            .collect()
+    }
+
+    #[test]
+    fn calls_in_every_expression_position_count_as_uses() {
+        let src = r#"
+fn in_assert(int x) -> bool { return x > 0; }
+fn in_index_assign(int x) -> int { return x; }
+fn in_map(int x) -> int { return x; }
+fn in_set(int x) -> int { return x; }
+fn in_tuple(int x) -> int { return x; }
+fn in_range(int x) -> int { return x; }
+fn in_while(int x) -> int { return x; }
+fn in_invariant(int x) -> int { return x; }
+fn in_quantifier(int x) -> int { return x; }
+fn in_destructure(int x) -> int { return x; }
+fn main() {
+    assert(in_assert(1), "a");
+    let arr = [1, 2, 3];
+    arr[0] = in_index_assign(5);
+    let m = {"k" -> in_map(1)};
+    let s = #{in_set(1)};
+    let t = (1, in_tuple(2));
+    for i in 0..in_range(2) { println(i); }
+    while in_while(0) > 0 invariant in_invariant(1) > 0 { break; }
+    println(forall q in 0..3: in_quantifier(q) >= 0);
+    let (u, v) = (in_destructure(1), 2);
+    println(m); println(s); println(t); println(u + v);
+}
+main();
+"#;
+        assert_eq!(never_called(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn function_used_as_a_value_is_not_reported() {
+        let src = r#"
+fn double(int x) -> int { return x * 2; }
+fn triple(int x) -> int { return x * 3; }
+fn main() {
+    println(array_map([1, 2], double));
+    let f = triple;
+    println(f(1));
+}
+main();
+"#;
+        assert_eq!(never_called(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn module_qualified_call_counts_for_the_module_function() {
+        let src = "mod checks { fn f(int x) -> int { return x; } }\nprintln(checks::f(7));";
+        assert_eq!(never_called(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn unreferenced_function_is_still_reported_alongside_used_ones() {
+        let src = "fn dead(int x) -> int { return x; }\n\
+                   fn alive(int x) -> int { return x; }\n\
+                   println(alive(1));";
+        let w = never_called(src);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("function `dead` is never called"), "{w:?}");
+    }
 
     #[test]
     fn unused_function_warns() {
