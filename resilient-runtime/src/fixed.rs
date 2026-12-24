@@ -72,6 +72,23 @@ const fn raw_range(n: u32, d: u32) -> (i64, i64) {
     }
 }
 
+/// Reduce an arithmetic result to the configuration's storage width.
+///
+/// A 32-bit configuration stores its value sign-extended in the `i64`,
+/// and `new` rejects anything outside the `i32` range. Arithmetic on the
+/// `i64` alone would let a result such as `i32::MAX + 1` escape that
+/// range instead of wrapping the way a 32-bit register does, so every
+/// operation truncates to 32 bits and sign-extends again. 64-bit
+/// configurations already wrap at the storage width.
+#[inline]
+const fn wrap_to_width(n: u32, d: u32, value: i64) -> i64 {
+    if n.wrapping_add(d) == 32 {
+        value as i32 as i64
+    } else {
+        value
+    }
+}
+
 impl<const N: u32, const D: u32> Fixed<N, D> {
     /// Total bit width = N + D. Either 32 or 64 for valid
     /// configurations.
@@ -230,19 +247,19 @@ impl<const N: u32, const D: u32> Fixed<N, D> {
         (self.raw as f64) / ((1u64 << D) as f64)
     }
 
-    /// `lhs + rhs`, wrapping on overflow.
+    /// `lhs + rhs`, wrapping at the storage width on overflow.
     #[inline]
     pub fn add(self, rhs: Self) -> Self {
         Self {
-            raw: self.raw.wrapping_add(rhs.raw),
+            raw: wrap_to_width(N, D, self.raw.wrapping_add(rhs.raw)),
         }
     }
 
-    /// `lhs - rhs`, wrapping on overflow.
+    /// `lhs - rhs`, wrapping at the storage width on overflow.
     #[inline]
     pub fn sub(self, rhs: Self) -> Self {
         Self {
-            raw: self.raw.wrapping_sub(rhs.raw),
+            raw: wrap_to_width(N, D, self.raw.wrapping_sub(rhs.raw)),
         }
     }
 
@@ -251,7 +268,8 @@ impl<const N: u32, const D: u32> Fixed<N, D> {
     /// 64-bit values; the final shift back by `D` produces the
     /// correctly-scaled fixed-point result.
     ///
-    /// Wraps if the post-shift result still doesn't fit `i64`.
+    /// Wraps if the post-shift result still doesn't fit the storage
+    /// width (`i32` for 32-bit configurations, `i64` otherwise).
     #[inline]
     pub fn mul(self, rhs: Self) -> Self {
         if D >= 64 {
@@ -263,7 +281,7 @@ impl<const N: u32, const D: u32> Fixed<N, D> {
         let product = (self.raw as i128).wrapping_mul(rhs.raw as i128);
         let shifted = product >> D;
         Self {
-            raw: shifted as i64,
+            raw: wrap_to_width(N, D, shifted as i64),
         }
     }
 
@@ -285,14 +303,16 @@ impl<const N: u32, const D: u32> Fixed<N, D> {
         // so the numerator is shifted up by D first.
         let numerator = (self.raw as i128) << D;
         let result = numerator / (rhs.raw as i128);
-        Some(Self { raw: result as i64 })
+        Some(Self {
+            raw: wrap_to_width(N, D, result as i64),
+        })
     }
 
-    /// Negation, wrapping (i64::MIN negates to itself).
+    /// Negation, wrapping (the minimum raw value negates to itself).
     #[inline]
     pub fn neg(self) -> Self {
         Self {
-            raw: self.raw.wrapping_neg(),
+            raw: wrap_to_width(N, D, self.raw.wrapping_neg()),
         }
     }
 }
@@ -524,9 +544,11 @@ mod tests {
         let a = Fixed::<16, 16>::from_raw(i32::MAX as i64);
         let b = Fixed::<16, 16>::from_raw(1);
         let c = a.add(b);
-        // i32::MAX + 1 wrapped in i64 == i32::MAX + 1; the
-        // important property is no panic.
-        assert_eq!(c.raw(), (i32::MAX as i64) + 1);
+        // The sum wraps at the 32-bit storage width, so it stays a raw
+        // value `Fixed::new` accepts. (This used to assert the unwrapped
+        // i64 sum `i32::MAX + 1`, which is outside the 16.16 range.)
+        assert_eq!(c.raw(), i32::MIN as i64);
+        assert!(Fixed::<16, 16>::new(c.raw()).is_some());
     }
 
     // ---------- ordering ----------
