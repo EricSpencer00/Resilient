@@ -1998,7 +1998,7 @@ impl Lexer {
 
     /// Consume a `0xHH..` or `0bBB..` integer literal. `prefix` is the
     /// two-character start marker already verified by the caller.
-    fn read_radix_number(&mut self, radix: u32, _prefix: &str) -> Token {
+    fn read_radix_number(&mut self, radix: u32, prefix: &str) -> Token {
         // Skip the two-char prefix.
         self.read_char();
         self.read_char();
@@ -2010,9 +2010,32 @@ impl Lexer {
         let raw: String = self.input[position..self.position].iter().collect();
         let cleaned = raw.replace('_', "");
         if cleaned.is_empty() {
-            // Malformed literal like bare `0x` — best-effort: emit 0.
-            // Parser already surfaces these via its own diagnostics if
-            // they appear in unexpected positions.
+            // Bare `0x` / `0b` / `0o`. The recovery token is 0, which is a
+            // perfectly valid expression, so without an explicit error
+            // `let mask = 0x;` compiled and ran with `mask == 0`.
+            self.lex_errors.push((
+                self.last_token_line,
+                self.last_token_column,
+                format!("integer literal `{prefix}` has no digits"),
+            ));
+            return Token::IntLiteral(0);
+        }
+        // A decimal digit the radix does not allow ended the digit run
+        // (`0b102`, `0o78`). Left alone it would lex as a second,
+        // adjacent literal and silently change the value.
+        if self.ch.is_ascii_digit() {
+            let bad_digit = self.ch;
+            while self.ch.is_ascii_alphanumeric() || self.ch == '_' {
+                self.read_char();
+            }
+            let literal: String = self.input[position..self.position].iter().collect();
+            self.lex_errors.push((
+                self.last_token_line,
+                self.last_token_column,
+                format!(
+                    "invalid digit `{bad_digit}` in base-{radix} integer literal `{prefix}{literal}`"
+                ),
+            ));
             return Token::IntLiteral(0);
         }
         Token::IntLiteral(i64::from_str_radix(&cleaned, radix).unwrap_or(0))

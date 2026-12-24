@@ -603,15 +603,21 @@ fn lexer_unterminated_string() {
 #[test]
 fn lexer_hex_literal_empty() {
     let (out, code) = check_src("let x = 0x;\nprintln(x);\n");
-    // Characterization: `0x` with no digits is currently accepted.
-    assert_eq!(code, Some(0), "lenient empty hex literal; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:9: integer literal `0x` has no digits"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 #[test]
 fn lexer_binary_literal_empty() {
     let (out, code) = check_src("let x = 0b;\nprintln(x);\n");
-    // Characterization: `0b` with no digits is currently accepted.
-    assert_eq!(code, Some(0), "lenient empty binary literal; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:9: integer literal `0b` has no digits"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 #[test]
