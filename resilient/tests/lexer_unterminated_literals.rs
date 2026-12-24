@@ -1,0 +1,60 @@
+//! A literal or comment that runs to end of input must be a parse error.
+//! The scanner used to return a recovery token and stop, so everything
+//! after the opening delimiter silently disappeared and the truncated
+//! program ran "successfully".
+
+fn parse_errors(source: &str) -> Vec<String> {
+    let result = resilient::run_program(source);
+    assert!(!result.ok, "malformed source unexpectedly ran: {source:?}");
+    assert_eq!(result.stdout, "", "no statement may execute: {source:?}");
+    result.errors
+}
+
+fn assert_error(source: &str, expected: &str) {
+    let errors = parse_errors(source);
+    assert!(
+        errors.iter().any(|error| error.contains(expected)),
+        "expected {expected:?} for {source:?}, got {errors:?}"
+    );
+}
+
+#[test]
+fn unterminated_string_is_rejected_at_its_opening_quote() {
+    assert_error(
+        "println(\"before\");\nlet s = \"abc\nprintln(s);\n",
+        "2:9: unterminated string literal — missing closing `\"`",
+    );
+}
+
+#[test]
+fn unterminated_triple_quoted_and_raw_strings_are_rejected() {
+    assert_error(
+        "let s = \"\"\"abc\nprintln(s);\n",
+        "1:9: unterminated string literal — missing closing `\"\"\"`",
+    );
+    assert_error(
+        "let s = r\"abc\nprintln(s);\n",
+        "1:9: unterminated string literal — missing closing `\"`",
+    );
+    assert_error(
+        "let s = r\"\"\"abc\nprintln(s);\n",
+        "1:9: unterminated string literal — missing closing `\"\"\"`",
+    );
+}
+
+#[test]
+fn unterminated_byte_string_is_rejected() {
+    assert_error(
+        "let b = b\"abc\nprintln(bytes_len(b));\n",
+        "1:9: unterminated byte string literal — missing closing `\"`",
+    );
+}
+
+#[test]
+fn terminated_literals_with_escaped_quotes_still_run() {
+    let result = resilient::run_program(
+        "println(\"a \\\" b\");\nprintln(\"\"\"x\"\"\");\nprintln(r\"c\\d\");\nprintln(bytes_len(b\"ab\"));\n",
+    );
+    assert!(result.ok, "errors: {:?}", result.errors);
+    assert_eq!(result.stdout, "a \" b\nx\nc\\d\n2\n");
+}

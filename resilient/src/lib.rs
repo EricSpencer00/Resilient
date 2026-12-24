@@ -1299,6 +1299,10 @@ struct Lexer {
     /// the legacy path is used.
     #[cfg(feature = "logos-lexer")]
     logos_tokens: Option<std::vec::IntoIter<(Token, span::Span)>>,
+    /// Lexical errors as `(line, column, message)`, positioned at the start
+    /// of the offending token. The scanner always yields a recovery token,
+    /// so the parser drains these to keep malformed source from executing.
+    lex_errors: Vec<(usize, usize, String)>,
 }
 
 impl Lexer {
@@ -1331,6 +1335,7 @@ impl Lexer {
                 last_token_column: 1,
                 last_token_offset: 0,
                 logos_tokens: Some(tokens.into_iter()),
+                lex_errors: Vec::new(),
             }
         }
         #[cfg(not(feature = "logos-lexer"))]
@@ -1354,6 +1359,7 @@ impl Lexer {
             last_token_offset: 0,
             #[cfg(feature = "logos-lexer")]
             logos_tokens: None,
+            lex_errors: Vec::new(),
         };
         lexer.read_char();
         // RES-113: silently consume a leading shebang line
@@ -2011,6 +2017,20 @@ impl Lexer {
         Token::IntLiteral(i64::from_str_radix(&cleaned, radix).unwrap_or(0))
     }
 
+    /// Record that the token starting at `last_token_*` ran into the end of
+    /// input before its closing delimiter.
+    fn record_unterminated(&mut self, what: &str, closer: &str) {
+        // `\0` doubles as the scanner's end-of-input sentinel, so a literal
+        // NUL in the source stops the token early too.
+        let message = if self.position < self.input.len() {
+            format!("embedded NUL character in {what}")
+        } else {
+            format!("unterminated {what} — missing closing `{closer}`")
+        };
+        self.lex_errors
+            .push((self.last_token_line, self.last_token_column, message));
+    }
+
     fn origin_lexical_end(
         &self,
         status: &mut Option<&mut source_origins::LexicalStatus>,
@@ -2063,6 +2083,7 @@ impl Lexer {
 
         if self.ch == '\0' {
             self.origin_lexical_end(&mut status, "unterminated-string");
+            self.record_unterminated("string literal", "\"");
         }
         result
     }
@@ -2082,6 +2103,7 @@ impl Lexer {
         loop {
             if self.ch == '\0' {
                 self.origin_lexical_end(&mut status, "unterminated-string");
+                self.record_unterminated("string literal", "\"\"\"");
                 break;
             }
             if self.ch == '"' && self.peek_char() == '"' && self.peek_char2() == '"' {
@@ -2128,6 +2150,7 @@ impl Lexer {
         }
         if self.ch == '\0' {
             self.origin_lexical_end(&mut status, "unterminated-string");
+            self.record_unterminated("string literal", "\"");
         }
         result
     }
@@ -2146,6 +2169,7 @@ impl Lexer {
         loop {
             if self.ch == '\0' {
                 self.origin_lexical_end(&mut status, "unterminated-string");
+                self.record_unterminated("string literal", "\"\"\"");
                 break;
             }
             if self.ch == '"' && self.peek_char() == '"' && self.peek_char2() == '"' {
@@ -2278,6 +2302,9 @@ impl Lexer {
                 out.extend_from_slice(s.as_bytes());
             }
             self.read_char();
+        }
+        if self.ch == '\0' {
+            self.record_unterminated("byte string literal", "\"");
         }
         out
     }
@@ -3875,6 +3902,11 @@ impl Parser {
         } else {
             (self.lexer.next_token(), None)
         };
+        if !self.lexer.lex_errors.is_empty() {
+            for (line, column, message) in std::mem::take(&mut self.lexer.lex_errors) {
+                self.record_error_at(line, column, unclosed_diag_prefix(message));
+            }
+        }
         if matches!(new_token, Token::IntLiteral(0))
             && self.errors.len() < parser_recovery::MAX_PARSE_ERRORS
             && let Some(error) = integer_literal_diagnostics::recovered_overflow(
@@ -13038,6 +13070,16 @@ pub(crate) fn format_integer_literal_overflow_error(
         "{prefix}<input>:{line}:{column}: error: integer literal `{literal}` overflows i64 (max {})",
         i64::MAX
     )
+}
+
+/// Tag a lexical "ran off the end of input" diagnostic with the registry's
+/// `E0003` unclosed-delimiter code when rich diagnostics are enabled.
+fn unclosed_diag_prefix(message: String) -> String {
+    if rich_diag_enabled() {
+        format!("[E0003] {message}")
+    } else {
+        message
+    }
 }
 
 /// RES-4115: gate for attaching the `E0010` registry code to runtime
@@ -37040,6 +37082,7 @@ mod tests {
             last_token_column: 1,
             last_token_offset: 0,
             logos_tokens: None,
+            lex_errors: Vec::new(),
         };
         lex.read_char();
         // RES-113: mirror the shebang-skip that `Lexer::new` applies

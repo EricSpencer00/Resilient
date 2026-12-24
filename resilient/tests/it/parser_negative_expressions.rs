@@ -584,9 +584,11 @@ fn lexer_bad_escape_incomplete() {
 #[test]
 fn lexer_unterminated_string() {
     let (out, code) = check_src("let x = \"unclosed");
-    // Characterization: an unterminated string runs to EOF and the
-    // program is accepted.
-    assert_eq!(code, Some(0), "lenient EOF string; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:9: unterminated string literal"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 // ============================================================================
