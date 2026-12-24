@@ -83,3 +83,34 @@ fn closed_and_nested_block_comments_still_run() {
     assert!(result.ok, "errors: {:?}", result.errors);
     assert_eq!(result.stdout, "1\n2\n");
 }
+
+#[test]
+fn unterminated_char_literal_is_rejected_on_its_own_line() {
+    assert_error(
+        "let c = 'a;\nprintln('z');\n",
+        "1:9: unterminated character literal — missing closing `'`",
+    );
+    assert_error(
+        "let c = '",
+        "1:9: unterminated character literal — missing closing `'`",
+    );
+}
+
+#[test]
+fn empty_and_multi_character_literals_are_rejected() {
+    for source in ["let c = 'ab';\n", "let c = '';\n"] {
+        assert_error(
+            source,
+            "1:9: invalid character literal — expected exactly one character or escape sequence",
+        );
+    }
+}
+
+#[test]
+fn well_formed_char_literals_still_run() {
+    let result = resilient::run_program(
+        "println('a');\nprintln('\\'');\nprintln('\\u{e9}');\nprintln('\\x41');\n",
+    );
+    assert!(result.ok, "errors: {:?}", result.errors);
+    assert_eq!(result.stdout, "a\n'\n\u{e9}\nA\n");
+}

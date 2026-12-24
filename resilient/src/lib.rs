@@ -2023,7 +2023,7 @@ impl Lexer {
     fn record_unterminated(&mut self, what: &str, closer: &str) {
         // `\0` doubles as the scanner's end-of-input sentinel, so a literal
         // NUL in the source stops the token early too.
-        let message = if self.position < self.input.len() {
+        let message = if self.ch == '\0' && self.position < self.input.len() {
             format!("embedded NUL character in {what}")
         } else {
             format!("unterminated {what} — missing closing `{closer}`")
@@ -2186,14 +2186,16 @@ impl Lexer {
 
     /// RES-2619: read the content of a `'...'` char literal, consuming
     /// escape sequences and leaving `self.ch` at the closing `'`. If the
-    /// content is empty, malformed, or more than one scalar value, returns
-    /// the replacement character `\u{FFFD}` so the lexer always produces
-    /// a token instead of panicking. Full escape support via
+    /// literal is unterminated (no closing `'` on its line) or its content
+    /// is not exactly one scalar value, records a lexical error and returns
+    /// the replacement character `\u{FFFD}` as a recovery token so the
+    /// lexer never panics. Full escape support via
     /// `char_type::parse_char_inner`.
     fn read_char_inner(&mut self) -> char {
         let mut raw = String::new();
-        // Collect everything up to the closing `'` (or EOF).
-        while self.ch != '\'' && self.ch != '\0' {
+        // Collect everything up to the closing `'`. A char literal cannot
+        // span lines, so a newline (or EOF) means the quote was never closed.
+        while self.ch != '\'' && self.ch != '\0' && self.ch != '\n' {
             if self.ch == '\\' && self.read_position < self.input.len() {
                 raw.push('\\');
                 self.read_char(); // consume the character after `\`
@@ -2219,8 +2221,19 @@ impl Lexer {
             }
             self.read_char();
         }
-        // self.ch is now `'` (closing) or `\0` (EOF).
-        crate::char_type::parse_char_inner(&raw).unwrap_or('\u{FFFD}')
+        if self.ch != '\'' {
+            self.record_unterminated("character literal", "'");
+            return '\u{FFFD}';
+        }
+        crate::char_type::parse_char_inner(&raw).unwrap_or_else(|| {
+            self.lex_errors.push((
+                self.last_token_line,
+                self.last_token_column,
+                "invalid character literal — expected exactly one character or escape sequence"
+                    .to_string(),
+            ));
+            '\u{FFFD}'
+        })
     }
 
     /// RES-152: read the contents of a `b"..."` byte literal, leaving
