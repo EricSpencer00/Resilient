@@ -311,137 +311,17 @@ fn collect_let_bindings_in_node(node: &Node, out: &mut Vec<(String, Span)>) {
 
 /// Collect all `Identifier` names appearing in *read* positions.
 /// Excludes the LHS `name` of `Assignment` and the binding `name` of `LetStatement`.
+/// Record every identifier `node` reads. Plain assignment targets are
+/// names, not `Identifier` nodes, so `x = 1;` alone does not count as a
+/// read of `x`. The shared AST walker reaches every expression position
+/// (tuple indexing, collection literals, `assert`, ranges, quantifiers,
+/// closures, ...), which the previous hand-written descent did not.
 fn collect_identifier_reads(node: &Node, reads: &mut HashSet<String>) {
-    match node {
-        Node::Identifier { name, .. } => {
+    crate::uniqueness_walk::visit(node, &mut |n| {
+        if let Node::Identifier { name, .. } = n {
             reads.insert(name.clone());
         }
-        Node::Assignment { name: _, value, .. } => {
-            collect_identifier_reads(value, reads);
-        }
-        Node::LetStatement { name: _, value, .. } => {
-            collect_identifier_reads(value, reads);
-        }
-        Node::Block { stmts, .. } => {
-            for s in stmts {
-                collect_identifier_reads(s, reads);
-            }
-        }
-        Node::Function {
-            body,
-            requires,
-            ensures,
-            ..
-        } => {
-            collect_identifier_reads(body, reads);
-            for r in requires {
-                collect_identifier_reads(r, reads);
-            }
-            for e in ensures {
-                collect_identifier_reads(e, reads);
-            }
-        }
-        Node::ExpressionStatement { expr, .. } => collect_identifier_reads(expr, reads),
-        Node::CallExpression {
-            function,
-            arguments,
-            ..
-        } => {
-            collect_identifier_reads(function, reads);
-            for a in arguments {
-                collect_identifier_reads(a, reads);
-            }
-        }
-        Node::InfixExpression { left, right, .. } => {
-            collect_identifier_reads(left, reads);
-            collect_identifier_reads(right, reads);
-        }
-        Node::PrefixExpression { right, .. } => collect_identifier_reads(right, reads),
-        Node::IfStatement {
-            condition,
-            consequence,
-            alternative,
-            ..
-        } => {
-            collect_identifier_reads(condition, reads);
-            collect_identifier_reads(consequence, reads);
-            if let Some(e) = alternative {
-                collect_identifier_reads(e, reads);
-            }
-        }
-        Node::WhileStatement {
-            condition, body, ..
-        } => {
-            collect_identifier_reads(condition, reads);
-            collect_identifier_reads(body, reads);
-        }
-        Node::ForInStatement { iterable, body, .. } => {
-            collect_identifier_reads(iterable, reads);
-            collect_identifier_reads(body, reads);
-        }
-        Node::ReturnStatement { value: Some(v), .. } => collect_identifier_reads(v, reads),
-        Node::FieldAccess { target, .. } => collect_identifier_reads(target, reads),
-        Node::FieldAssignment { target, value, .. } => {
-            collect_identifier_reads(target, reads);
-            collect_identifier_reads(value, reads);
-        }
-        Node::IndexExpression { target, index, .. } => {
-            collect_identifier_reads(target, reads);
-            collect_identifier_reads(index, reads);
-        }
-        Node::Slice { target, lo, hi, .. } => {
-            collect_identifier_reads(target, reads);
-            if let Some(l) = lo {
-                collect_identifier_reads(l, reads);
-            }
-            if let Some(h) = hi {
-                collect_identifier_reads(h, reads);
-            }
-        }
-        Node::ArrayLiteral { items, .. } => {
-            for e in items {
-                collect_identifier_reads(e, reads);
-            }
-        }
-        Node::TupleLiteral { items, .. } => {
-            for e in items {
-                collect_identifier_reads(e, reads);
-            }
-        }
-        Node::StructLiteral { fields, base, .. } => {
-            for (_, v) in fields {
-                collect_identifier_reads(v, reads);
-            }
-            if let Some(b) = base {
-                collect_identifier_reads(b, reads);
-            }
-        }
-        Node::Match {
-            scrutinee, arms, ..
-        } => {
-            collect_identifier_reads(scrutinee, reads);
-            for (_, guard, body) in arms {
-                if let Some(g) = guard {
-                    collect_identifier_reads(g, reads);
-                }
-                collect_identifier_reads(body, reads);
-            }
-        }
-        Node::FunctionLiteral { body, .. } => collect_identifier_reads(body, reads),
-        Node::TryExpression { expr, .. } => collect_identifier_reads(expr, reads),
-        Node::OptionalChain { object, .. } => collect_identifier_reads(object, reads),
-        Node::StaticLet { value, .. } => collect_identifier_reads(value, reads),
-        Node::Const { value, .. } => collect_identifier_reads(value, reads),
-        Node::LiveBlock { body, .. } => collect_identifier_reads(body, reads),
-        Node::InterpolatedString { parts, .. } => {
-            for part in parts {
-                if let crate::string_interp::StringPart::Expr(e) = part {
-                    collect_identifier_reads(e, reads);
-                }
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -696,5 +576,38 @@ main();
             !w.iter().any(|m| m.contains("variable `msg`")),
             "should not warn about variable used in call, got: {w:?}"
         );
+    }
+    fn never_read(src: &str) -> Vec<String> {
+        warnings(src)
+            .into_iter()
+            .filter(|m| m.contains("is assigned but never read"))
+            .collect()
+    }
+
+    #[test]
+    fn reads_in_every_expression_position_count() {
+        let src = r#"
+fn main() {
+    let t = (1, 2);
+    println(t.0);
+    let a = 1; assert(a > 0, "a");
+    let b = 2; let m = {"k" -> b}; println(m);
+    let c = 3; let s = #{c}; println(s);
+    let d = 4; for i in 0..d { println(i); }
+    let k = 8; println(forall q in 0..3: q < k);
+    let w = 10; let arr = [0]; arr[0] = w; println(arr);
+}
+main();
+"#;
+        assert_eq!(never_read(src), Vec::<String>::new());
+    }
+
+    #[test]
+    fn unread_and_write_only_variables_are_still_reported() {
+        let src = "fn main() {\n    let dead = 11;\n    let rewritten = 1;\n    rewritten = 2;\n}\nmain();";
+        let w = never_read(src);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("test.rz:2:9: variable `dead`"), "{w:?}");
+        assert!(w[1].contains("test.rz:3:9: variable `rewritten`"), "{w:?}");
     }
 }
