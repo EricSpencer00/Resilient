@@ -286,11 +286,14 @@ impl Formatter {
                 type_param_bounds,
                 defaults,
                 is_pub,
+                pure,
+                effects,
                 ..
             } => {
                 if *is_pub {
                     self.write("pub ");
                 }
+                self.fmt_effect_annotation(*pure, effects);
                 self.fmt_function(FnParts {
                     name: Some(name),
                     type_params,
@@ -1144,6 +1147,19 @@ impl Formatter {
         }
     }
 
+    /// Re-emit the purity annotation a function was declared with. `@pure`
+    /// (checked attribute) and `pure fn` (effect keyword) are distinct in
+    /// the AST, so each comes back in its own spelling. `io fn` is the
+    /// default effect and is indistinguishable from a bare `fn`.
+    fn fmt_effect_annotation(&mut self, pure_attr: bool, effects: &crate::EffectSet) {
+        if pure_attr {
+            self.write("@pure");
+            self.newline();
+        } else if effects.pure {
+            self.write("pure ");
+        }
+    }
+
     /// RES-4032: format a method inside an `impl` block.
     ///
     /// `parse_method` (RES-290) stores each method's AST name mangled
@@ -1163,9 +1179,12 @@ impl Formatter {
             type_params,
             type_param_bounds,
             defaults,
+            pure,
+            effects,
             ..
         } = node
         {
+            self.fmt_effect_annotation(*pure, effects);
             let display_name = name
                 .strip_prefix(struct_name)
                 .and_then(|rest| rest.strip_prefix('$'))
@@ -2745,5 +2764,18 @@ struct Point {
             out.contains("fn scale(int x, int factor = 2, string unit = \"mm\") -> int {"),
             "{out}"
         );
+    }
+    #[test]
+    fn fmt_keeps_purity_annotations() {
+        let out = fmt_stable(
+            "@pure fn sq(int x) -> int { return x * x; }\n\
+             pure fn cube(int x) -> int { return x * x * x; }\n\
+             io fn log(int x) { println(x); }\n\
+             fn plain(int x) -> int { return x; }",
+        );
+        assert!(out.contains("@pure\nfn sq(int x) -> int {"), "{out}");
+        assert!(out.contains("pure fn cube(int x) -> int {"), "{out}");
+        assert!(out.contains("\nfn log(int x) {"), "{out}");
+        assert!(out.contains("\nfn plain(int x) -> int {"), "{out}");
     }
 }
