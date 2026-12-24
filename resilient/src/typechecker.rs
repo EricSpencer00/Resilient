@@ -8569,6 +8569,28 @@ impl TypeChecker {
                     function_env.set(param_name.clone(), param_type);
                 }
 
+                // Top-level and module functions are hoisted before any body
+                // is checked. A function declared inside another function is
+                // not, so its own name was unbound while its body was being
+                // checked and every self-recursive call was reported as an
+                // undefined variable. Bind the declared signature for the
+                // body's benefit; the final type is recorded below as usual.
+                if function_env.get(name).is_none() {
+                    let provisional_return = match declared_rt.as_deref() {
+                        Some(rt_name) if rt_name != "!" => {
+                            self.parse_type_name(rt_name).unwrap_or(Type::Any)
+                        }
+                        _ => Type::Any,
+                    };
+                    function_env.set(
+                        name.clone(),
+                        Type::Function {
+                            params: param_types.clone(),
+                            return_type: Box::new(provisional_return),
+                        },
+                    );
+                }
+
                 // Temporarily swap environments
                 std::mem::swap(&mut self.env, &mut function_env);
 
