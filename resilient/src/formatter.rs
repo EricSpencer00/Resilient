@@ -452,22 +452,46 @@ impl Formatter {
                 self.write("unsafe ");
                 self.fmt_stmt(body);
             }
-            // RES-400 PR 1: re-emit a payload-less enum declaration.
-            // PR 2 will extend this with payload kinds (named-field
-            // and tuple-style); the format follows Rust convention so
-            // upstream IDE tooling can reuse syntax-highlighting.
+            // RES-400: re-emit an enum declaration, including its type
+            // parameters and each variant's tuple or named-field payload.
             Node::EnumDecl {
                 name,
+                type_params,
                 variants,
                 is_pub,
                 ..
             } => {
                 let visibility = if *is_pub { "pub " } else { "" };
-                self.write_args(format_args!("{}enum {} {{", visibility, name));
+                self.write_args(format_args!("{}enum {}", visibility, name));
+                self.fmt_type_params(type_params);
+                self.write(" {");
                 self.newline();
                 self.indent();
                 for (i, v) in variants.iter().enumerate() {
                     self.write(&v.name);
+                    match &v.payload {
+                        crate::EnumPayload::None => {}
+                        crate::EnumPayload::Tuple(types) => {
+                            self.write("(");
+                            for (j, ty) in types.iter().enumerate() {
+                                if j > 0 {
+                                    self.write(", ");
+                                }
+                                self.write(ty);
+                            }
+                            self.write(")");
+                        }
+                        crate::EnumPayload::Named(fields) => {
+                            self.write(" { ");
+                            for (j, field) in fields.iter().enumerate() {
+                                if j > 0 {
+                                    self.write(", ");
+                                }
+                                self.write_args(format_args!("{}: {}", field.name, field.ty));
+                            }
+                            self.write(" }");
+                        }
+                    }
                     if i + 1 < variants.len() {
                         self.write(",");
                     }
@@ -2830,5 +2854,23 @@ struct Point {
             "{out}"
         );
         assert_eq!(out.matches("recovers_to: result == 0").count(), 2, "{out}");
+    }
+    #[test]
+    fn fmt_keeps_enum_payloads_and_type_params() {
+        let out = fmt_stable(
+            "enum Shape { Circle { r: float, label: string }, Pair(int, int), Unit }\n\
+             pub enum Either<L, R> { Left(L), Right(R) }\n\
+             let s = Shape::Pair(1, 2);",
+        );
+        assert!(
+            out.contains(
+                "enum Shape {\n    Circle { r: float, label: string },\n    Pair(int, int),\n    Unit\n}"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("pub enum Either<L, R> {\n    Left(L),\n    Right(R)\n}"),
+            "{out}"
+        );
     }
 }
