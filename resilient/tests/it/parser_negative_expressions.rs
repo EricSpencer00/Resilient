@@ -551,16 +551,21 @@ fn lexer_double_hash() {
 #[test]
 fn lexer_unterminated_block_comment() {
     let (out, code) = check_src("let x = 5; /* unclosed");
-    // Characterization: the lexer treats an unterminated block
-    // comment as running to EOF and accepts the program.
-    assert_eq!(code, Some(0), "lenient EOF comment; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:12: unterminated block comment"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 #[test]
 fn lexer_block_comment_nested_unclosed() {
     let (out, code) = check_src("let x = 5; /* outer /* nested\nprintln(x);\n");
-    // Characterization: nested unterminated comment also runs to EOF.
-    assert_eq!(code, Some(0), "lenient nested comment; got:\n{out}");
+    assert_eq!(code, Some(1), "must fail; got:\n{out}");
+    assert!(
+        out.contains("1:12: unterminated block comment"),
+        "expected diagnostic; got:\n{out}"
+    );
 }
 
 // ============================================================================

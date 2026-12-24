@@ -58,3 +58,28 @@ fn terminated_literals_with_escaped_quotes_still_run() {
     assert!(result.ok, "errors: {:?}", result.errors);
     assert_eq!(result.stdout, "a \" b\nx\nc\\d\n2\n");
 }
+
+#[test]
+fn unterminated_block_comment_is_rejected_at_its_opening() {
+    assert_error(
+        "println(1);\n  /* never closed\nprintln(2);\n",
+        "2:3: unterminated block comment — missing closing `*/`",
+    );
+}
+
+#[test]
+fn unbalanced_nested_block_comment_is_rejected() {
+    assert_error(
+        "/* outer /* inner */ still open\nprintln(1);\n",
+        "1:1: unterminated block comment — missing closing `*/`",
+    );
+}
+
+#[test]
+fn closed_and_nested_block_comments_still_run() {
+    let result = resilient::run_program(
+        "/* a /* nested */ b */ println(1); /* trailing */\nprintln(2); // line\n",
+    );
+    assert!(result.ok, "errors: {:?}", result.errors);
+    assert_eq!(result.stdout, "1\n2\n");
+}

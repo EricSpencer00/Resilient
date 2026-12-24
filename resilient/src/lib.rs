@@ -1551,16 +1551,17 @@ impl Lexer {
                     } else if self.peek_char() == '*' {
                         // Block comment: skip to matching '*/'. Nested comments
                         // are supported — `/* /* */ */` requires two closings.
-                        // On EOF inside an open block, return `Eof` so the
-                        // parser produces a clean unexpected-EOF diagnostic
-                        // rather than an "unrecognized character `*`" red
-                        // herring.
+                        // On EOF inside an open block, record a lexical
+                        // error at the comment's opening `/*` and return
+                        // `Eof`; without the error a stray `/*` at statement
+                        // level silently commented out the rest of the file.
                         self.read_char(); // consume first '/'
                         self.read_char(); // advance past '*'
                         let mut depth: usize = 1;
                         while depth > 0 {
                             if self.ch == '\0' {
                                 self.origin_lexical_end(&mut status, "unterminated-block-comment");
+                                self.record_unterminated("block comment", "*/");
                                 return Token::Eof;
                             }
                             if self.ch == '*' && self.peek_char() == '/' {
