@@ -46,6 +46,8 @@ struct FnParts<'a> {
     return_type: Option<&'a str>,
     requires: &'a [Node],
     ensures: &'a [Node],
+    fails: &'a [String],
+    recovers_to: Option<&'a Node>,
     body: &'a Node,
 }
 
@@ -288,6 +290,8 @@ impl Formatter {
                 is_pub,
                 pure,
                 effects,
+                fails,
+                recovers_to,
                 ..
             } => {
                 if *is_pub {
@@ -303,6 +307,8 @@ impl Formatter {
                     return_type: return_type.as_deref(),
                     requires,
                     ensures,
+                    fails,
+                    recovers_to: recovers_to.as_deref(),
                     body,
                 });
             }
@@ -1043,6 +1049,8 @@ impl Formatter {
             return_type,
             requires,
             ensures,
+            fails,
+            recovers_to,
             body,
         } = parts;
         self.write("fn");
@@ -1067,7 +1075,11 @@ impl Formatter {
         }
         self.fmt_projection_where_clause(type_param_bounds);
 
-        if !requires.is_empty() || !ensures.is_empty() {
+        let has_clauses = !requires.is_empty()
+            || !ensures.is_empty()
+            || !fails.is_empty()
+            || recovers_to.is_some();
+        if has_clauses {
             self.newline();
             self.indent();
             for r in requires {
@@ -1078,6 +1090,21 @@ impl Formatter {
             for e in ensures {
                 self.write("ensures ");
                 self.fmt_expr(e);
+                self.newline();
+            }
+            if !fails.is_empty() {
+                self.write("fails ");
+                for (i, variant) in fails.iter().enumerate() {
+                    if i > 0 {
+                        self.write(", ");
+                    }
+                    self.write(variant);
+                }
+                self.newline();
+            }
+            if let Some(recovery) = recovers_to {
+                self.write("recovers_to: ");
+                self.fmt_expr(recovery);
                 self.newline();
             }
             self.dedent();
@@ -1181,6 +1208,8 @@ impl Formatter {
             defaults,
             pure,
             effects,
+            fails,
+            recovers_to,
             ..
         } = node
         {
@@ -1198,6 +1227,8 @@ impl Formatter {
                 return_type: return_type.as_deref(),
                 requires,
                 ensures,
+                fails,
+                recovers_to: recovers_to.as_deref(),
                 body,
             });
         } else {
@@ -1513,6 +1544,7 @@ impl Formatter {
                 requires,
                 ensures,
                 return_type,
+                recovers_to,
                 ..
             } => {
                 // Anonymous fn inside an expression context: reuse the
@@ -1526,6 +1558,8 @@ impl Formatter {
                     return_type: return_type.as_deref(),
                     requires,
                     ensures,
+                    fails: &[],
+                    recovers_to: recovers_to.as_deref(),
                     body,
                 });
             }
@@ -2777,5 +2811,24 @@ struct Point {
         assert!(out.contains("pure fn cube(int x) -> int {"), "{out}");
         assert!(out.contains("\nfn log(int x) {"), "{out}");
         assert!(out.contains("\nfn plain(int x) -> int {"), "{out}");
+    }
+    #[test]
+    fn fmt_keeps_fails_and_recovers_to_clauses() {
+        let out = fmt_stable(
+            "fn read(int addr) -> int requires addr >= 0 fails Timeout, BusError { return addr; }\n\
+             fn init(int x) -> int recovers_to: result == 0 { return 0; }\n\
+             let f = fn(int x) -> int recovers_to: result == 0 { return 0; };",
+        );
+        assert!(
+            out.contains(
+                "fn read(int addr) -> int\n    requires addr >= 0\n    fails Timeout, BusError\n{"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn init(int x) -> int\n    recovers_to: result == 0\n{"),
+            "{out}"
+        );
+        assert_eq!(out.matches("recovers_to: result == 0").count(), 2, "{out}");
     }
 }
