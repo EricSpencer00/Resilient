@@ -1639,6 +1639,15 @@ impl Formatter {
                     }
                     self.write(" => ");
                     self.fmt_expr(body);
+                    // A block-bodied arm ends its own line; pull the arm
+                    // separator back up onto the closing brace instead of
+                    // stranding a lone `,` on the next line.
+                    if self.at_line_start {
+                        while self.out.ends_with('\n') {
+                            self.out.pop();
+                        }
+                        self.at_line_start = false;
+                    }
                     self.write(",");
                     self.newline();
                 }
@@ -2959,5 +2968,23 @@ struct Point {
             "{out}"
         );
         assert!(out.contains("}\n\nfn plain(int x) -> int {"), "{out}");
+    }
+    #[test]
+    fn fmt_block_bodied_match_arm_keeps_comma_on_closing_brace() {
+        let out = fmt_stable(
+            "fn name(int n) -> string {\n\
+                 match n { 0 => { return \"zero\"; } 1 => \"one\", _ => { } };\n\
+                 return \"many\";\n\
+             }",
+        );
+        assert!(
+            out.contains("        0 => {\n            return \"zero\";\n        },\n"),
+            "{out}"
+        );
+        assert!(out.contains("        1 => \"one\",\n"), "{out}");
+        assert!(
+            !out.lines().any(|line| line.trim() == ","),
+            "stray separator line: {out}"
+        );
     }
 }
