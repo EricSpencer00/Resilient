@@ -325,6 +325,19 @@ use crate::{Parser, Token};
 /// following item so the parser stays aligned. This matches the
 /// `parse_attributed_item` recovery behaviour for `@pure` typos.
 pub fn parse_cfg_attribute(parser: &mut Parser) -> Option<crate::Node> {
+    let raw = crate::attr_source::capture(
+        &parser.lexer.input,
+        parser.current_line,
+        parser.current_column,
+    );
+    let item = parse_cfg_attribute_inner(parser);
+    if let (Some(node), Some(raw)) = (&item, raw) {
+        crate::attr_source::record(node, raw);
+    }
+    item
+}
+
+fn parse_cfg_attribute_inner(parser: &mut Parser) -> Option<crate::Node> {
     debug_assert_eq!(parser.current_token, Token::HashLeftBracket);
     // RES-3394: capture the attribute's source line at the `#[` token,
     // before any `next_token` advances the parser. Feature attributes

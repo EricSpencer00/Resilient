@@ -405,6 +405,7 @@ mod ranges;
 //   * one lexer arm to emit it
 //   * one match arm in `parse_statement` to dispatch
 //   * CLI arg handling for `--feature` / `--target`.
+mod attr_source;
 mod cfg_attr;
 
 // RES-325: named function arguments — `foo(x: 1, y: 2)`. The parser
@@ -4495,6 +4496,19 @@ impl Parser {
     /// statement parser. That way a user's in-flight file doesn't
     /// cascade into unrelated parse errors just because of a typo.
     fn parse_attributed_item(&mut self) -> Node {
+        let raw = attr_source::capture(&self.lexer.input, self.current_line, self.current_column);
+        let node = self.parse_attributed_item_inner();
+        // `@pure` and `@repr(C)` are AST fields the formatter already prints.
+        if let Some(raw) = raw
+            && raw != "@pure"
+            && !raw.starts_with("@repr")
+        {
+            attr_source::record(&node, raw);
+        }
+        node
+    }
+
+    fn parse_attributed_item_inner(&mut self) -> Node {
         debug_assert_eq!(self.current_token, Token::At);
         let attr_line = self.current_line;
         self.next_token(); // skip '@'
@@ -30598,6 +30612,7 @@ fn parse_silent(src: &str) -> (Node, Vec<String>) {
 }
 
 fn parse_with_emit_errors(src: &str, emit_errors: bool) -> (Node, Vec<String>) {
+    attr_source::reset();
     let lexer = Lexer::new(src);
     let mut parser = if emit_errors {
         Parser::new(lexer)

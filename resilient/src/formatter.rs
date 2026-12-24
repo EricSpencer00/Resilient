@@ -250,6 +250,10 @@ impl Formatter {
     // ------------------------------------------------------------------
 
     fn fmt_stmt(&mut self, node: &Node) {
+        for attribute in crate::attr_source::for_item(node) {
+            self.write(&attribute);
+            self.newline();
+        }
         match node {
             Node::Use {
                 path,
@@ -2932,5 +2936,28 @@ struct Point {
             "{out}"
         );
         assert!(out.contains("    fn reset(self);\n"), "{out}");
+    }
+    #[test]
+    fn fmt_keeps_item_attributes() {
+        let out = fmt_stable(
+            "#[must_tail_call]\n\
+             fn count(int n) -> int { if n <= 0 { return 0; } return count(n - 1); }\n\
+             #[no_alloc] #[wcet(100)] fn tick(int x) -> int { return x; }\n\
+             @ai_generated fn helper(int x) -> int { return x; }\n\
+             fn plain(int x) -> int { return x; }",
+        );
+        assert!(
+            out.contains("#[must_tail_call]\nfn count(int n) -> int {"),
+            "{out}"
+        );
+        assert!(
+            out.contains("#[no_alloc]\n#[wcet(100)]\nfn tick(int x) -> int {"),
+            "{out}"
+        );
+        assert!(
+            out.contains("@ai_generated\nfn helper(int x) -> int {"),
+            "{out}"
+        );
+        assert!(out.contains("}\n\nfn plain(int x) -> int {"), "{out}");
     }
 }
