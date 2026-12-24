@@ -3796,6 +3796,13 @@ impl Parser {
             return;
         }
         let full = format!("{line}:{column}: {msg}");
+        // Enclosing constructs re-diagnose the token an inner one already
+        // rejected (`f(g(0..5))` reported the same missing `)` once per call
+        // level). An identical message at the identical position adds
+        // nothing, so report it once.
+        if self.errors.last() == Some(&full) {
+            return;
+        }
         if self.emit_errors {
             eprintln!("\x1B[31mParser error: {}\x1B[0m", full);
         }
